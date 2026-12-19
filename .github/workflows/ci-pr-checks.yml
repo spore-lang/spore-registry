@@ -16,57 +16,31 @@ jobs:
   title:
     name: PR title
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check PR title
-        uses: zrr1999/zendev/actions/validate-title@v0.0.5
+        if: github.event.pull_request.user.login != 'renovate[bot]'
+        uses: zendev-lab/zendev/actions/validate-title@66d020624b6d3e318c3e5c26acab29458998b74d # v0.6.0
         with:
           text: ${{ github.event.pull_request.title }}
+          profile: zendev
 
   body:
     name: PR body
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Check PR body headings
-        env:
-          GITHUB_EVENT_PATH: ${{ github.event_path }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          def extract_h2_headings(text: str) -> list[str]:
-              in_fence = False
-              headings = []
-              for line in text.splitlines():
-                  stripped = line.strip()
-                  if stripped.startswith("```"):
-                      in_fence = not in_fence
-                      continue
-                  if in_fence:
-                      continue
-                  if re.match(r"^##\s+\S", stripped):
-                      headings.append(re.sub(r"^##\s+", "", stripped))
-              return headings
-
-          payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-          body = (payload.get("pull_request") or {}).get("body") or ""
-          template = Path(".github/pull_request_template.md").read_text(encoding="utf-8")
-
-          expected = extract_h2_headings(template)
-          actual = extract_h2_headings(body)
-
-          if actual != expected:
-              print("PR body headings do not match the repository template.", file=sys.stderr)
-              print(f"Expected headings: {expected}", file=sys.stderr)
-              print(f"Actual headings:   {actual}", file=sys.stderr)
-              raise SystemExit(1)
-
-          print("PR body headings match the repository template.")
-          PY
+      - name: Check PR body
+        if: github.event.pull_request.user.login != 'renovate[bot]'
+        uses: zendev-lab/zendev/actions/validate-body@66d020624b6d3e318c3e5c26acab29458998b74d # v0.6.0
+        with:
+          body: ${{ github.event.pull_request.body }}
+          template: .github/pull_request_template.md
