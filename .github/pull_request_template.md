@@ -1,11 +1,17 @@
-## Summary
+## 动机
 
-Describe the change in 2-5 bullets.
+<!-- 要推进什么 Spore 包注册表协议、元数据规范或仓库基础设施问题？ -->
 
-## Validation
+## 解决方案
 
-List the commands, checks, or CI evidence that validate this PR.
+<!-- 具体新增或修改了哪些规范、索引结构或工程配置，以及对未来包发布与消费流程的影响是什么？ -->
 
-## Notes
+<!-- pr-body:optional -->
+## 说明
 
-Add any context that helps reviewers focus on the important details.
+<!-- 协议兼容性、安全假设、已知限制或 PR stack 依赖。若无相关内容，可省略本节。 -->
+
+<!-- pr-body:optional -->
+## 后续工作
+
+<!-- 描述明确不在本 PR 内、但建议继续推进的具体工作。若无后续工作，可省略。不要写当前 PR 的 Draft/CI/merge 状态。 -->
