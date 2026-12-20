@@ -83,6 +83,78 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify({"packages/other/0.2.0.toml": record})
 
+    def test_tools_bind_the_project_directory_and_reviewed_lock(self):
+        (self.repo / "spore.toml").write_bytes(
+            MANIFEST.replace(b'type="package"', b'type="platform"')
+            + b"""[platform]
+contract-module="number"
+adapter-function="connect"
+host-module="native"
+target="test"
+exposes=[]
+"""
+        )
+        (self.repo / "src/native.sp").write_bytes(b"")
+        package, record = index.describe(self.repo, URL, self.commit())
+        registry = {package: record}
+        tool = self.repo / "apps" / "calc"
+        (tool / "src").mkdir(parents=True)
+        (tool / "src/main.sp").write_bytes(b"fn main() -> Int { 1 }")
+        manifest = tool / "spore.toml"
+        manifest.write_text("""[package]
+name="calc"
+version="1.0.0"
+type="application"
+[project]
+platform="math"
+default-entry="app"
+[entries.app]
+path="main.sp"
+binding="main"
+[dependencies]
+math="0.2"
+""")
+        lock = tool / "spore.lock"
+        lock.write_text(f'''format=1
+[root]
+math="0.2"
+[packages.math]
+version="0.2.0"
+git="{URL}"
+rev="{record["rev"]}"
+sha256="{record["sha256"]}"
+''')
+        rev = self.commit()
+        path, entry = index.describe(self.repo, URL, rev, "apps/calc", registry)
+        self.assertEqual(path, "tools/calc/1.0.0.toml")
+        self.assertEqual(entry["directory"], "apps/calc")
+        index.validate(
+            {**registry, path: entry},
+            registry,
+            lambda *args: index.describe(self.repo, *args),
+        )
+        with self.assertRaisesRegex(ValueError, "unregistered tool dependency"):
+            index.describe(self.repo, URL, rev, "apps/calc", {})
+        with self.assertRaises(ValueError):
+            index.validate(
+                {**registry, path: {**entry, "directory": "other"}},
+                {**registry, path: entry},
+            )
+        for invalid in ("../calc", "/apps/calc", "apps//calc", "apps:calc"):
+            with self.assertRaises(ValueError):
+                index.describe(self.repo, URL, rev, invalid, registry)
+        lock.write_text(lock.read_text() + "# pinned\n")
+        _, changed = index.describe(
+            self.repo, URL, self.commit(), "apps/calc", registry
+        )
+        self.assertNotEqual(changed["sha256"], entry["sha256"])
+        lock.write_text(lock.read_text().replace(record["rev"], "0" * 40))
+        with self.assertRaisesRegex(ValueError, "lock differs"):
+            index.describe(self.repo, URL, self.commit(), "apps/calc", registry)
+        lock.unlink()
+        with self.assertRaisesRegex(ValueError, "tool lock"):
+            index.describe(self.repo, URL, self.commit(), "apps/calc", registry)
+
     def test_deny_local_paths_floating_pins_and_linked_sources(self):
         for url, rev in (
             (URL, "main"),

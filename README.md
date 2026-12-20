@@ -29,6 +29,24 @@ permissions. The current Unix provider requires exactly `basic-cli` 0.2.0.
 sources, not the index. For a review before merge, point `SPORE_REGISTRY` at
 the absolute path of a trusted index checkout. Only its committed `HEAD` counts.
 
+## Run a tool
+
+[Tools](tools/) are applications, not project dependencies. On Unix, with a
+tool-aware `spore` installation and this index:
+
+```sh
+spx --fetch semver compare 1.0.0 2.0.0
+spx semver validate 1.0.0-rc.1
+spx --fetch --allow-argv-read utf8check@0.1.0 README.md
+```
+
+`spx` and `sporex` invoke `spore x`. Review the name and source before
+`--fetch`: this both obtains and runs the application. A bare name with
+`--fetch` selects the newest active stable tool and remembers that choice.
+An exact fetch does not change the default. Without `--fetch` use only
+prepared versions, even if the index changes. `@latest` requires `--fetch`.
+Put all runner options **before** the name. For a local project use `./name`.
+
 ## Git index v1
 
 - Fetch `refs/heads/main` from `https://github.com/spore-lang/spore-registry`.
@@ -68,6 +86,22 @@ lockfile. Review the upstream ownership, source changes and any platform boundar
 before adopting a package. The index does not mirror source: keep commits
 reachable, ideally under a permanent release tag.
 
+### Tool records
+
+`tools/<name>/<version>.toml` has the same fields as a package, plus a
+required `directory` relative to the pinned Git tree. Use `""` for the root;
+otherwise each slash-separated component matches `[A-Za-z0-9_-]+`. Only an
+application with one default entry, a direct platform dependency and a
+committed registry-only `spore.lock` can be a tool. The lock must refer to
+reviewed package pins. A tool cannot satisfy a library requirement.
+
+Hash `spore.lock`, `spore.toml` and flat `src/*.sp` relative to that directory
+using the framing above but the prefix `spore-tool-v1` and a zero byte.
+The lock is part of the release, not regenerated against the caller's project.
+The CLI also checks the locked version constraints, the platform and the
+program. A new fetch requires active releases for both tool and dependencies.
+Neither a lock nor a record grants file, terminal or subprocess access.
+
 ## Publish by pull request
 
 Use Python 3.11+ and Git. From the index root:
@@ -78,6 +112,8 @@ python3 index.py --base origin/main
 python3 -m unittest
 ```
 
+For a tool, append `--tool .` or a subdirectory such as `--tool examples/semver`
+to `--add`. See the [SemVer tool record](tools/semver/0.1.0.toml).
 `--add` creates one record without overwriting a version. Submit that file by PR.
 CI checks new records against the pinned sources and compares existing records
 with the base commit. `python3 index.py` without arguments rechecks every source.
