@@ -1,0 +1,8 @@
+version = "0.0.1-alpha.1"
+git = "https://github.com/spore-lang/spore"
+rev = "94028dbd1fd68e9b77fd3511408dbc708d06272c"
+sha256 = "2a26e2c660006d5e81343e662d6119bcd847a84fa77040e51a59af166b658940"
+directory = "examples/sprout"
+
+[dependencies]
+basic-cli = "=0.0.1-alpha.1"
