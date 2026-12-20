@@ -1,0 +1,42 @@
+default_install_hook_types = ["pre-commit", "commit-msg"]
+default_stages = ["pre-commit"]
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-added-large-files" },
+  { id = "check-case-conflict" },
+  { id = "check-yaml" },
+  { id = "check-json" },
+  { id = "check-toml" },
+  { id = "check-merge-conflict" },
+  { id = "detect-private-key" },
+  { id = "end-of-file-fixer", args = ["--check"], exclude = "^\\.init-marker$" },
+  { id = "mixed-line-ending", args = ["--fix=no"] },
+  { id = "trailing-whitespace", args = ["--check"] },
+]
+
+[[repos]]
+repo = "https://github.com/tombi-toml/tombi-pre-commit"
+rev = "v1.9.0"
+hooks = [
+  { id = "tombi-format", args = ["--check"] },
+  { id = "tombi-lint", args = ["--error-on-warnings"] },
+]
+
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "v1.31.1"
+hooks = [{ id = "zizmor", args = ["--offline", "--min-severity", "medium"] }]
+
+[[repos]]
+repo = "https://github.com/python-jsonschema/check-jsonschema"
+rev = "0.39.0"
+hooks = [
+  { id = "check-jsonschema", alias = "renovate-schema", name = "Renovate configuration schema", files = "^\\.github/renovate\\.json$", args = ["--builtin-schema", "vendor.renovate"] },
+]
+
+[[repos]]
+repo = "https://github.com/zendev-lab/zendev"
+rev = "66d020624b6d3e318c3e5c26acab29458998b74d"  # frozen: v0.6.0
+hooks = [{ id = "zendev-message-check", args = ["--profile", "zendev"], stages = ["commit-msg"] }]

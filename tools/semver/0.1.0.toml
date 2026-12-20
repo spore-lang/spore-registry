@@ -1,7 +1,7 @@
 version = "0.1.0"
 git = "https://github.com/spore-lang/spore"
-rev = "8b07f62147a3fc57cee3bfd8018bd1ffc3837c10"
-sha256 = "bf91a50bda4bc42ada844d00ba397b63e3cddbe7f1e804b6c57d082ba948d924"
+rev = "37ab101080b5a866971a790980edc4b853e5821a"
+sha256 = "d643487c2aba1e314ac697e0621842619d55133e9ee204713892b68a275d0334"
 directory = "examples/semver"
 
 [dependencies]

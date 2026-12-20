@@ -1,7 +1,7 @@
 version = "0.1.0"
 git = "https://github.com/spore-lang/spore"
-rev = "8b07f62147a3fc57cee3bfd8018bd1ffc3837c10"
-sha256 = "6899d2f8f13125b2a5e174701c49db29453178588ec084c35018778483701442"
+rev = "37ab101080b5a866971a790980edc4b853e5821a"
+sha256 = "bd330f5abdcaf5f5cab8214b35b003420ce42e5dd43a210dbc216922471b7618"
 directory = "examples/utf8check"
 
 [dependencies]
