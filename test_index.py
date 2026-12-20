@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from unittest.mock import patch
 
 import index
 
@@ -63,6 +65,34 @@ class ReleaseTests(unittest.TestCase):
             index.validate(original, yanked)
         with self.assertRaises(ValueError):
             index.validate(yanked, {})
+
+    def test_reset_requires_the_original_commit_and_exact_surviving_pins(self):
+        path, pin = index.describe(self.repo, URL, self.commit())
+        release = self.repo / path
+        release.parent.mkdir(parents=True)
+        release.write_text(
+            f'version="0.2.0"\ngit="{URL}"\nrev="{pin["rev"]}"\nsha256="{pin["sha256"]}"\n'
+        )
+        retired = release.with_name("0.1.0.toml")
+        retired.write_text('version="0.1.0"\nyanked=true\n')
+
+        def verify(entries):
+            previous = index.comparison_base("HEAD", entries)
+            index.validate(
+                entries, previous, lambda url, rev: index.describe(self.repo, url, rev)
+            )
+
+        with chdir(self.repo), patch.object(index, "ALPHA_RESET_BASE", self.commit()):
+            current = {path: index.read_index("HEAD")[path]}
+            verify(current)
+            with self.assertRaisesRegex(ValueError, "release removed"):
+                verify({})
+            with self.assertRaisesRegex(ValueError, "release removed"):
+                verify({path: {**current[path], "yanked": True}})
+            (self.repo / "README").write_text("same index, different commit")
+            self.commit()
+            with self.assertRaisesRegex(ValueError, "release removed"):
+                verify(current)
 
     def test_new_records_must_match_the_pinned_sources(self):
         path, record = index.describe(self.repo, URL, self.commit())

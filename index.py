@@ -11,6 +11,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+ALPHA_RESET_BASE = "b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad"
+
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 IDENTIFIER = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -287,6 +289,21 @@ def validate(entries, previous=None, fetch=release):
             )
 
 
+def comparison_base(ref, entries):
+    if ref is None:
+        return None
+    commit = git(".", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    base = commit.decode().strip()
+    previous = read_index(base)
+    # Only the exact pre-Alpha withdrawal set may disappear from this commit.
+    # Recheck every surviving source instead of trusting the old index.
+    if base == ALPHA_RESET_BASE and entries == {
+        path: pin for path, pin in previous.items() if not pin.get("yanked")
+    }:
+        return None
+    return previous
+
+
 def read_index(base=None):
     if base:
         paths = (
@@ -373,7 +390,7 @@ def main():
         print(name)
     else:
         entries = read_index()
-        validate(entries, read_index(args.base) if args.base else None)
+        validate(entries, comparison_base(args.base, entries))
         print(f"checked {len(entries)} release(s)")
 
 
