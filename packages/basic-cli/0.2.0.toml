@@ -1,0 +1,4 @@
+version = "0.2.0"
+git = "https://github.com/spore-lang/basic-cli"
+rev = "b3339f6b8f1ae3e34bbdc586b3cb4b0be4b091f1"
+sha256 = "6f26bfbecac526e516126c0a9f35673958bf57c1cccc63cc9afca362282743ce"
