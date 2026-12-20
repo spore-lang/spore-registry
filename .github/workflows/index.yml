@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Each main push verifies a different range of published records.
+  group: registry-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   index:
     name: Verify package index
