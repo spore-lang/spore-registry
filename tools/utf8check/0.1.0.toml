@@ -1,9 +1,0 @@
-version = "0.1.0"
-yanked = true
-git = "https://github.com/spore-lang/spore"
-rev = "37ab101080b5a866971a790980edc4b853e5821a"
-sha256 = "bd330f5abdcaf5f5cab8214b35b003420ce42e5dd43a210dbc216922471b7618"
-directory = "examples/utf8check"
-
-[dependencies]
-basic-cli = "=0.2.0"

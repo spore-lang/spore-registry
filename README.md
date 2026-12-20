@@ -50,15 +50,28 @@ Put all runner options **before** the name. For a local project use `./name`.
 
 ## Moving to the Alpha toolchain
 
-The new series starts at `0.0.1-alpha.1`. The original `basic-cli` 0.2.0 and
-`semver`, `sprout` and `utf8check` 0.1.0 records are yanked, not replaced.
-Those versions remain reserved. Existing locks and prepared tools keep working.
+The index starts at `0.0.1-alpha.1`. A one-time reset removed four yanked
+records: `basic-cli` 0.2.0 and `semver`, `sprout` and `utf8check` 0.1.0.
+They remain in Git history. Later yanks do not permit deletion.
 
-Install the Alpha toolchain before migrating. In an existing project, change
-`basic-cli` to `"=0.0.1-alpha.1"` in `spore.toml`, preview with
-`spore update --dry-run`, then run `spore update` and review the lock diff.
-For tools, run `spx --fetch NAME` to run the new version and change the offline
-default. Older runners cannot select prereleases by name.
+An existing 0.2.0 lock still works with `spore fetch --locked`, but `spore update`
+checks the old pin against the index. To migrate, install the Alpha toolchain
+and set `basic-cli = "=0.0.1-alpha.1"` in `spore.toml`. Keep `spore.lock` and
+preview the change against the last index containing both versions:
+
+```sh
+registry=$(mktemp -d)
+git clone https://github.com/spore-lang/spore-registry "$registry"
+git -C "$registry" switch --detach b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad
+SPORE_REGISTRY="$registry" spore update --dry-run
+```
+
+Review the plan, then run `SPORE_REGISTRY="$registry" spore update` in the same
+shell. Commit the manifest and lock together. Subsequent commands use the live
+index without the override.
+
+Prepared tools still run offline. Use `spx --fetch NAME` with the Alpha
+toolchain to run the new version and change the offline default.
 
 ## Git index v1
 
