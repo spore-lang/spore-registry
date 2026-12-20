@@ -19,9 +19,9 @@ With a registry-aware `spore`, declare a dependency in `spore.toml`:
 basic-cli = "=0.0.1-alpha.1"
 ```
 
-Or run `spore add basic-cli@=0.0.1-alpha.1` in an application that does not
-already have that dependency. Prereleases require an explicit opt-in. Adding a
-package does not select a platform or grant permissions.
+If `[project]` already selects `platform = "basic-cli"` but the dependency is
+missing, `spore add basic-cli@=0.0.1-alpha.1` adds it. A bare `spore add basic-cli`
+does not opt into prereleases. An application cannot select a second platform.
 
 `spore fetch` resolves missing locks; commit `spore.lock` with the application.
 `spore fetch --locked` restores the reviewed graph without consulting the index.
