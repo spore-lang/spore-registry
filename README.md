@@ -10,18 +10,18 @@ script or native plugin here.
 Browse [packages](packages/) or search a checkout, for example with
 `git ls-tree --name-only HEAD:packages | grep cli`. To list the versions of
 `basic-cli`, inspect `HEAD:packages/basic-cli`. Read a single release with
-`git show HEAD:packages/basic-cli/0.2.0.toml`.
+`git show HEAD:packages/basic-cli/0.0.1-alpha.1.toml`.
 
 With a registry-aware `spore`, declare a dependency in `spore.toml`:
 
 ```toml
 [dependencies]
-basic-cli = "=0.2.0"
+basic-cli = "=0.0.1-alpha.1"
 ```
 
-Or run `spore add basic-cli@=0.2.0` in an application that does not already
-have that dependency. Adding a package does not select a platform or grant
-permissions. The current Unix provider requires exactly `basic-cli` 0.2.0.
+If `[project]` already selects `platform = "basic-cli"` but the dependency is
+missing, `spore add basic-cli@=0.0.1-alpha.1` adds it. A bare `spore add basic-cli`
+does not opt into prereleases. An application cannot select a second platform.
 
 `spore fetch` resolves missing locks; commit `spore.lock` with the application.
 `spore fetch --locked` restores the reviewed graph without consulting the index.
@@ -37,15 +37,28 @@ tool-aware `spore` installation and this index:
 ```sh
 spx --fetch semver compare 1.0.0 2.0.0
 spx semver validate 1.0.0-rc.1
-spx --fetch --allow-argv-read utf8check@0.1.0 README.md
+spx --fetch --allow-argv-read utf8check@0.0.1-alpha.1 README.md
 ```
 
 `spx` and `sporex` invoke `spore x`. Review the name and source before
 `--fetch`: this both obtains and runs the application. A bare name with
-`--fetch` selects the newest active stable tool and remembers that choice.
-An exact fetch does not change the default. Without `--fetch` use only
-prepared versions, even if the index changes. `@latest` requires `--fetch`.
+`--fetch` prefers the newest active stable release. If there is none, the Alpha
+toolchain selects the newest active prerelease. A successful build sets the
+offline default. An exact fetch does not change it. Without `--fetch`, only
+prepared versions run, even if the index changes. `@latest` requires `--fetch`.
 Put all runner options **before** the name. For a local project use `./name`.
+
+## Moving to the Alpha toolchain
+
+The new series starts at `0.0.1-alpha.1`. The original `basic-cli` 0.2.0 and
+`semver`, `sprout` and `utf8check` 0.1.0 records are yanked, not replaced.
+Those versions remain reserved. Existing locks and prepared tools keep working.
+
+Install the Alpha toolchain before migrating. In an existing project, change
+`basic-cli` to `"=0.0.1-alpha.1"` in `spore.toml`, preview with
+`spore update --dry-run`, then run `spore update` and review the lock diff.
+For tools, run `spx --fetch NAME` to run the new version and change the offline
+default. Older runners cannot select prereleases by name.
 
 ## Git index v1
 
@@ -54,7 +67,7 @@ Put all runner options **before** the name. For a local project use `./name`.
   `format = 1`. Unknown formats are errors.
 - `packages/<name>/<version>.toml` is the lookup key. Names match
   `[a-z][a-z0-9_-]*`. Versions are SemVer with unsigned 64-bit core components,
-  optional prerelease and no build metadata. See the [first record](packages/basic-cli/0.2.0.toml).
+  optional prerelease and no build metadata. See [basic-cli](packages/basic-cli/0.0.1-alpha.1.toml).
 - Each record contains `version`, `git` (public GitHub HTTPS repository),
   `rev` (40 lowercase hex digits naming a **commit**), `sha256` (64 lowercase
   hex digits), optional `yanked` (default false), and optional `[dependencies]`
@@ -113,7 +126,7 @@ python3 -m unittest
 ```
 
 For a tool, append `--tool .` or a subdirectory such as `--tool examples/semver`
-to `--add`. See the [SemVer tool record](tools/semver/0.1.0.toml).
+to `--add`. See the [SemVer tool record](tools/semver/0.0.1-alpha.1.toml).
 `--add` creates one record without overwriting a version. Submit that file by PR.
 CI checks new records against the pinned sources and compares existing records
 with the base commit. `python3 index.py` without arguments rechecks every source.
