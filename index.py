@@ -1,6 +1,7 @@
 """Generate and review Spore index entries without checking out package code."""
 
 import argparse
+import graphlib
 import hashlib
 import json
 import os
@@ -65,22 +66,32 @@ def check_requirement(req):
         check_version(version)
 
 
-def describe(directory, url, rev):
+def describe(directory, url, rev, subdir=None, registry=None):
     require(git(directory, "cat-file", "-t", rev) == b"commit\n", "not a commit")
-    tree = git(directory, "ls-tree", "-rz", rev, "--", "spore.toml", "src/")
+    tool = subdir is not None
+    if tool and subdir != "":
+        require(
+            re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", subdir),
+            "invalid tool directory",
+        )
+    root = f"{rev}:{subdir}" if subdir else rev
+    inputs = [b"spore.toml", b"spore.lock"] if tool else [b"spore.toml"]
+    tree = git(
+        directory, "ls-tree", "-rz", root, "--", *(p.decode() for p in inputs), "src/"
+    )
     files = {}
     for item in tree.split(b"\0"):
         if not item:
             continue
         header, path = item.split(b"\t", 1)
-        if path != b"spore.toml" and not re.fullmatch(rb"src/[^/]*\.sp", path):
+        if path not in inputs and not re.fullmatch(rb"src/[^/]*\.sp", path):
             continue
         mode, kind, blob = header.split()
         require(
             mode in (b"100644", b"100755") and kind == b"blob",
             f"not a regular file: {path!r}",
         )
-        if path != b"spore.toml":
+        if path not in inputs:
             module = path[4:-3]
             require(
                 re.fullmatch(rb"[A-Za-z_][A-Za-z0-9_]*", module)
@@ -89,18 +100,31 @@ def describe(directory, url, rev):
             )
         files[path] = git(directory, "cat-file", "blob", blob.decode("ascii"))
         files[path].decode("utf-8")
-    require(b"spore.toml" in files and len(files) > 1, "missing manifest or modules")
+    require(
+        all(p in files for p in inputs) and len(files) > len(inputs),
+        "missing manifest, tool lock or modules",
+    )
     manifest = tomllib.loads(files[b"spore.toml"].decode())
     package = manifest["package"]
     name, version = package["name"], package["version"]
     require(NAME.fullmatch(name), "invalid package name")
     check_version(version)
     require(package.keys() == {"name", "version", "type"}, "unexpected package fields")
-    require(
-        manifest.keys() <= {"package", "dependencies", "project", "platform"},
-        "unexpected manifest fields",
-    )
-    require(package["type"] in ("package", "platform"), "cannot publish applications")
+    if tool:
+        require(
+            package["type"] == "application"
+            and manifest.keys() == {"package", "project", "entries", "dependencies"},
+            "expected a tool application",
+        )
+    else:
+        require(
+            manifest.keys() <= {"package", "dependencies", "project", "platform"},
+            "unexpected manifest fields",
+        )
+        require(
+            package["type"] in ("package", "platform"),
+            "cannot publish applications as dependencies",
+        )
     require(
         (package["type"] == "platform") == ("platform" in manifest),
         "invalid platform declaration",
@@ -140,35 +164,91 @@ def describe(directory, url, rev):
             )
     if "project" in manifest:
         project = manifest["project"]
+        fields = {"platform", "default-entry"} if tool else {"platform"}
         require(
-            project.keys() == {"platform"} and project["platform"] in deps,
+            project.keys() == fields and project["platform"] in deps,
             "expected a direct platform dependency",
         )
+    if tool:
+        entries = manifest["entries"]
+        default = project["default-entry"]
+        require(
+            isinstance(default, str) and default and entries.keys() == {default},
+            "expected one default tool entry",
+        )
+        entry = entries[default]
+        require(
+            entry.keys() == {"path", "binding"}
+            and f"src/{entry['path']}".encode() in files
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entry["binding"]),
+            "invalid tool entry",
+        )
+        lock = tomllib.loads(files[b"spore.lock"].decode())
+        require(
+            lock.keys() == {"format", "root", "packages"}
+            and type(lock["format"]) is int
+            and lock["format"] == 1
+            and lock["root"] == deps,
+            "expected a matching registry-only tool lock",
+        )
+        validate_graph(name, deps, lock["packages"], registry)
     for dep, req in deps.items():
         require(NAME.fullmatch(dep) and dep != name, f"invalid dependency: {dep}")
         check_requirement(req)
-    digest = hashlib.sha256(b"spore-package-v1\0")
+    digest = hashlib.sha256(b"spore-tool-v1\0" if tool else b"spore-package-v1\0")
     for path, contents in sorted(files.items()):
         for data in (path, contents):
             digest.update(len(data).to_bytes(8, "big"))
             digest.update(data)
-    return f"packages/{name}/{version}.toml", {
+    kind = "tools" if tool else "packages"
+    record = {
         "version": version,
         "git": url,
         "rev": rev,
         "sha256": digest.hexdigest(),
         "dependencies": deps,
     }
+    if tool:
+        record["directory"] = subdir
+    return f"{kind}/{name}/{version}.toml", record
 
 
-def release(url, rev):
+def validate_graph(name, deps, packages, registry):
+    seen = set()
+    pending = list(deps)
+    while pending:
+        dep = pending.pop()
+        if dep in seen:
+            continue
+        require(
+            dep in packages and dep != name and NAME.fullmatch(dep),
+            f"invalid tool pin: {dep}",
+        )
+        seen.add(dep)
+        pin = packages[dep]
+        check_version(pin["version"])
+        path = f"packages/{dep}/{pin['version']}.toml"
+        require(path in registry, f"unregistered tool dependency: {path}")
+        expected = {"dependencies": {}, **registry[path]}
+        expected.pop("yanked", None)
+        require(
+            {"dependencies": {}, **pin} == expected, f"tool lock differs from {path}"
+        )
+        pending.extend(pin.get("dependencies", {}))
+    require(seen == packages.keys(), "unused tool pins")
+    graphlib.TopologicalSorter(
+        {k: v.get("dependencies", {}) for k, v in packages.items()}
+    ).prepare()
+
+
+def release(url, rev, subdir=None, registry=None):
     validate_pin(url, rev)
     with tempfile.TemporaryDirectory() as repo:
         git(repo, "init", "--bare", "--template=", ".")
         git(
             repo, "fetch", "--no-tags", "--depth=1", "--no-recurse-submodules", url, rev
         )
-        return describe(repo, url, rev)
+        return describe(repo, url, rev, subdir, registry)
 
 
 def validate(entries, previous=None, fetch=release):
@@ -188,7 +268,12 @@ def validate(entries, previous=None, fetch=release):
             require(
                 not entry.get("yanked", False), f"new release is already yanked: {path}"
             )
-        expected, record = fetch(entry["git"], entry["rev"])
+        if path.startswith("tools/"):
+            expected, record = fetch(
+                entry["git"], entry["rev"], entry["directory"], entries
+            )
+        else:
+            expected, record = fetch(entry["git"], entry["rev"])
         actual = {"dependencies": {}, **entry}
         actual.pop("yanked", None)
         require(
@@ -205,7 +290,7 @@ def validate(entries, previous=None, fetch=release):
 def read_index(base=None):
     if base:
         paths = (
-            git(".", "ls-tree", "-rz", "--name-only", base, "--", "packages")
+            git(".", "ls-tree", "-rz", "--name-only", base, "--", "packages", "tools")
             .decode()
             .split("\0")
         )
@@ -221,8 +306,15 @@ def read_index(base=None):
         data == {"format": 1} and type(data["format"]) is int, "invalid index format"
     )
     entries = {}
-    root = Path("packages")
-    require(not root.is_symlink(), "invalid packages directory")
+    for root in (Path("packages"), Path("tools")):
+        require(not root.is_symlink(), f"invalid {root} directory")
+        if root.name == "packages" or root.exists():
+            entries.update(read_records(root))
+    return entries
+
+
+def read_records(root):
+    entries = {}
     for directory in root.iterdir():
         require(
             not directory.is_symlink()
@@ -250,9 +342,20 @@ def main():
     parser.add_argument(
         "--add", nargs=2, metavar=("URL", "COMMIT"), help="create an entry for review"
     )
+    parser.add_argument(
+        "--tool",
+        metavar="DIR",
+        help="index an application directory with --add (use . for the root)",
+    )
     args = parser.parse_args()
+    if args.tool is not None and not args.add:
+        parser.error("--tool requires --add")
     if args.add:
-        name, entry = release(*args.add)
+        name, entry = release(
+            *args.add,
+            "" if args.tool == "." else args.tool,
+            read_index() if args.tool is not None else None,
+        )
         deps = entry.pop("dependencies")
         path = Path(name)
         require(
