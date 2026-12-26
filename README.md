@@ -3,7 +3,7 @@
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
 Until [signed publication](PUBLISHING.md) is enabled, a release is published
 when its reviewed record lands on `main`. Source stays in the package's Git
-repository. There is no upload service, database, install script or native plugin here.
+repository. Resolving packages needs only Git, not the submission service.
 
 ## Find and use a package
 
@@ -132,9 +132,14 @@ Neither a lock nor a record grants file, terminal or subprocess access.
 ## Publish a release
 
 With [signed publication](PUBLISHING.md), register a name and its authorized
-keys by PR once, then use `spore publish` in the source repository. Merely
-installing the verifier does not enable this protocol. Test it locally with
-`python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`).
+keys by PR once, then use `spore publish` in the source repository. It pushes
+a signed tag and explicitly submits it for verification. The registry never
+scans for tags. Check `spore publish --status` if the response is lost.
+Only an active record in the Git index confirms publication.
+
+This protocol is not enabled by installing the verifier. Test locally with
+`python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`)
+and `node --test worker.test.mjs` (Node.js 22+).
 
 Until activation, submit each version by pull request. From the index root:
 

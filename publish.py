@@ -1,4 +1,4 @@
-"""Reconcile signed source tags into an isolated bare registry. Never push."""
+"""Verify one exact signed tag against an isolated bare registry. Never push."""
 
 import argparse
 import hashlib
@@ -79,7 +79,11 @@ def check_origin(rule):
     with urllib.request.urlopen(
         "https://api.github.com/repos/" + rule["repository"], timeout=15
     ) as response:
-        repo = json.load(response)
+        try:
+            repo = json.load(response)
+        except ValueError as error:
+            # An upstream outage must not become a permanent rejection.
+            raise OSError("invalid GitHub response") from error
     require(
         type(repo["id"]) is int
         and repo["id"] == rule["repository-id"]
@@ -207,15 +211,19 @@ def accept(repo, oid, publisher, version, apply):
             and old.get("directory") == rule.get("directory"),
             f"immutable release: {path}",
         )
-        return "yanked" if old.get("yanked") else "published"
-    actual, record = index.describe(
-        repo,
-        url,
-        rev,
-        rule.get("directory"),
-        index.active(entries),
-        expected_type=rule["type"],
-    )
+        require(not old.get("yanked"), f"withdrawn release: {path}")
+        return "published"
+    try:
+        actual, record = index.describe(
+            repo,
+            url,
+            rev,
+            rule.get("directory"),
+            index.active(entries),
+            expected_type=rule["type"],
+        )
+    except (KeyError, TypeError) as error:
+        raise ValueError("invalid manifest or lock") from error
     require(
         actual == path and digest == record["sha256"],
         "signed identity differs from source",
@@ -228,59 +236,34 @@ def accept(repo, oid, publisher, version, apply):
     return append(publisher.main, base, path, record, f"Tag: {oid}\nSigner: {signer}")
 
 
-def reconcile(publisher, version, local, apply):
-    subject, url = publisher.subject, publisher.url
-    if version:
-        index.check_version(version)
-    prefix = f"refs/tags/spore/{subject}/v"
-    pattern = prefix + (version or "*")
-    if local:
-        refs = git(
-            local, "for-each-ref", "--format=%(objectname)%09%(refname)", pattern
+def publisher(subject, version, oid, scope):
+    index.check_version(version)
+    require(re.fullmatch(r"[0-9a-f]{40}", oid), "expected a full tag object ID")
+    policy = git(".", "rev-parse", "--verify", MAIN).decode().strip()
+    config = tomllib.loads(blob(policy, "publish.toml").decode())
+    require(
+        config == {"format": 1, "registry": scope} and type(config["format"]) is int,
+        "wrong publication scope",
+    )
+    return registration(policy, scope, subject)
+
+
+def fetch(repo, url, *refs):
+    git(repo, "init", "-q", "--bare", "--template=", "-b", "main", ".")
+    git(repo, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", url, *refs)
+
+
+def process(publisher, version, oid, local, apply):
+    ref = f"refs/tags/spore/{publisher.subject}/v{version}"
+    with tempfile.TemporaryDirectory() as tmp:
+        if not local:
+            check_origin(publisher.rule)
+            fetch(tmp, publisher.url, ref)
+        actual = git(
+            local or tmp, "rev-parse", "--verify", ref if local else "FETCH_HEAD"
         )
-    else:
-        check_origin(publisher.rule)
-        refs = git(".", "ls-remote", "--refs", url, pattern)
-    require(refs or not version, "release tag not found")
-    # Discovery should not require old releases to be re-signed after key rotation.
-    known = index.read_index(INDEX) if refs and not version else {}
-    failures = 0
-    for line in refs.splitlines():
-        try:
-            oid, ref = line.decode().split("\t")
-            release = ref.removeprefix(prefix)
-            index.check_version(release)
-            require(
-                ref.startswith(prefix) and (not version or release == version),
-                "wrong release ref",
-            )
-            if f"{subject}/{release}.toml" in known:
-                continue
-            index.validate_pin(url, oid)
-            if local:
-                result = accept(local, oid, publisher, release, apply)
-            else:
-                with tempfile.TemporaryDirectory() as tmp:
-                    git(tmp, "init", "-q", "--bare", "--template=", ".")
-                    git(
-                        tmp,
-                        "fetch",
-                        "--depth=1",
-                        "--no-tags",
-                        "--no-recurse-submodules",
-                        url,
-                        ref,
-                    )
-                    require(
-                        git(tmp, "rev-parse", "FETCH_HEAD").decode().strip() == oid,
-                        "tag moved",
-                    )
-                    result = accept(tmp, oid, publisher, release, apply)
-            print(f"{subject}@{release}: {result}")
-        except FAILURES as error:
-            print(f"{line!r}: {error}", file=sys.stderr)
-            failures += 1
-    return failures
+        require(actual.decode().strip() == oid, "tag moved")
+        return accept(local or tmp, oid, publisher, version, apply)
 
 
 def main():
@@ -288,12 +271,9 @@ def main():
     parser.add_argument(
         "registry", type=Path, help="bare registry with main and index refs"
     )
-    parser.add_argument(
-        "subject", nargs="?", help="packages/NAME or tools/NAME (default: all)"
-    )
-    parser.add_argument(
-        "version", nargs="?", help="default: reconcile all release tags"
-    )
+    parser.add_argument("subject", help="packages/NAME or tools/NAME")
+    parser.add_argument("version")
+    parser.add_argument("oid", help="full signed tag object ID, not the source commit")
     parser.add_argument(
         "--local-source", type=Path, help="trusted local fixture (local registry only)"
     )
@@ -307,35 +287,10 @@ def main():
             git(".", "rev-parse", "--is-bare-repository") == b"true\n",
             "expected a bare registry",
         )
-        policy = git(".", "rev-parse", "--verify", MAIN).decode().strip()
-        scope = "local" if local else PUBLIC
-        config = tomllib.loads(blob(policy, "publish.toml").decode())
-        require(
-            config == {"format": 1, "registry": scope}
-            and type(config["format"]) is int,
-            "wrong publication scope",
+        rule = publisher(
+            args.subject, args.version, args.oid, "local" if local else PUBLIC
         )
-        if args.subject:
-            subjects = [args.subject]
-        else:
-            require(not local, "a local source requires exactly one subject")
-            paths = git(
-                ".", "ls-tree", "-rz", "--name-only", policy, "--", "publishers/"
-            )
-            subjects = [
-                p.removeprefix("publishers/").removesuffix(".toml")
-                for p in paths.decode().split("\0")
-                if p.endswith(".toml")
-            ]
-        failures = 0
-        for name in subjects:
-            try:
-                publisher = registration(policy, scope, name)
-                failures += reconcile(publisher, args.version, local, args.apply)
-            except FAILURES as error:
-                print(f"{name!r}: {error}", file=sys.stderr)
-                failures += 1
-        require(not failures, f"{failures} failed publication(s)")
+        print(process(rule, args.version, args.oid, local, args.apply))
 
 
 if __name__ == "__main__":
