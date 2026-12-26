@@ -7,38 +7,51 @@ repository. Resolving packages needs only Git, not the submission service.
 
 ## Find and use a package
 
-Browse [packages](packages/) or search a checkout, for example with
-`git ls-tree --name-only HEAD:packages | grep cli`. To list the versions of
-`basic-cli`, inspect `HEAD:packages/basic-cli`. Read a single release with
-`git show HEAD:packages/basic-cli/0.0.1-alpha.1.toml`.
+Before activation, browse [packages](packages/) and [tools](tools/) on `main`.
+Once `main` contains `publish.toml`, new releases and withdrawals appear on
+`index` instead. In a fresh clone after activation:
 
-With a registry-aware `spore`, declare a dependency in `spore.toml`:
+```sh
+git ls-tree --name-only origin/index:packages | grep cli
+git ls-tree --name-only origin/index:packages/basic-cli
+git show origin/index:packages/basic-cli/0.0.1-alpha.3.toml
+```
+
+With Spore `0.0.1-alpha.3`, declare the platform dependency in `spore.toml`:
 
 ```toml
 [dependencies]
-basic-cli = "=0.0.1-alpha.1"
+basic-cli = "=0.0.1-alpha.3"
 ```
 
 If `[project]` already selects `platform = "basic-cli"` but the dependency is
-missing, `spore add basic-cli@=0.0.1-alpha.1` adds it. A bare `spore add basic-cli`
+missing, `spore add basic-cli@=0.0.1-alpha.3` adds it. A bare `spore add basic-cli`
 does not opt into prereleases. An application cannot select a second platform.
 
 `spore fetch` resolves missing locks; commit `spore.lock` with the application.
 `spore fetch --locked` restores the reviewed graph without consulting the index.
 `spore update` re-resolves explicitly. Checks, tests, builds and runs use local
-sources, not the index. For a review before merge, point `SPORE_REGISTRY` at
-the absolute path of a trusted index checkout. Only its committed `HEAD` counts.
+sources, not the index.
+
+To review a proposed catalog, set `SPORE_REGISTRY` to the absolute path of a
+trusted checkout. Local resolution reads only its committed `HEAD`. After
+activation, check out `origin/index` to test the live catalog locally.
 
 ## Run a tool
 
-[Tools](tools/) are applications, not project dependencies. On Unix, with a
-tool-aware `spore` installation and this index:
+Tools are applications, not project dependencies. On Unix, use
+Spore `0.0.1-alpha.3` for `semver`, `sprout` and `utf8check` at `0.0.1-alpha.2`:
 
 ```sh
 spx --fetch semver compare 1.0.0 2.0.0
 spx semver validate 1.0.0-rc.1
-spx --fetch --allow-argv-read utf8check@0.0.1-alpha.1 README.md
+spx --fetch --allow-argv-read utf8check@0.0.1-alpha.2 README.md
 ```
+
+Tool selection does not check the compiler version. If you still use Spore
+`0.0.1-alpha.2`, keep `basic-cli = "=0.0.1-alpha.1"` and request
+`semver@0.0.1-alpha.1` or `sprout@0.0.1-alpha.1` explicitly. Upgrade Spore for
+`utf8check`: the old tool fails type checking with that compiler.
 
 `spx` and `sporex` invoke `spore x`. Review the name and source before
 `--fetch`: this both obtains and runs the application. A bare name with
@@ -49,6 +62,15 @@ prepared versions run, even if the index changes. `@latest` requires `--fetch`.
 Put all runner options **before** the name. For a local project use `./name`.
 
 ## Moving to the Alpha toolchain
+
+To upgrade from `basic-cli` `0.0.1-alpha.1` or `0.0.1-alpha.2`, install Spore
+`0.0.1-alpha.3`, [migrate your source](https://github.com/spore-lang/spore/blob/main/examples/platform/README.md#package-sources)
+and set `basic-cli = "=0.0.1-alpha.3"` in `spore.toml`. Keep `spore.lock`.
+Run `spore update --dry-run`, review the plan, then run `spore update` and
+`spore check`. The index retains both old records because the resolver verifies
+the previous pin before upgrading.
+
+### Older 0.2.0 locks
 
 The index starts at `0.0.1-alpha.1`. A one-time reset removed four yanked
 records: `basic-cli` 0.2.0 and `semver`, `sprout` and `utf8check` 0.1.0.
@@ -67,11 +89,8 @@ SPORE_REGISTRY="$registry" spore update --dry-run
 ```
 
 Review the plan, then run `SPORE_REGISTRY="$registry" spore update` in the same
-shell. Commit the manifest and lock together. Subsequent commands use the live
-index without the override.
-
-Prepared tools still run offline. Use `spx --fetch NAME` with the Alpha
-toolchain to run the new version and change the offline default.
+shell. Commit the manifest and lock together. Then follow the Alpha upgrade
+above with the live index, without the override.
 
 ## Git index v1
 

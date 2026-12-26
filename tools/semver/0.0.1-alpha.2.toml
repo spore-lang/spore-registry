@@ -1,0 +1,8 @@
+version = "0.0.1-alpha.2"
+git = "https://github.com/spore-lang/spore"
+rev = "48c6ad451cb9490cbad21fff5fb7a25c419d3e1b"
+sha256 = "cfc41248d3348c1fd5e690ddd0c88169d099e31573e25ca11c7b95dac654733b"
+directory = "examples/semver"
+
+[dependencies]
+basic-cli = "=0.0.1-alpha.3"
