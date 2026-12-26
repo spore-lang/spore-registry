@@ -119,7 +119,7 @@ def request(repo, oid, tag, publisher):
     return match[1].decode(), body[len(prefix) : -1].decode(), signer
 
 
-def append(main, base, path, record, receipt):
+def release_tree(base, path, record):
     with tempfile.TemporaryDirectory() as tmp:
 
         def stage(*args):
@@ -132,19 +132,21 @@ def append(main, base, path, record, receipt):
             .decode()
         )
         stage("update-index", "--add", "--cacheinfo", f"100644,{oid},{path}")
-        tree = stage("write-tree").decode().strip()
-        message = f"Publish {path}\n\nPolicy: {main}\n{receipt}"
-        commit = (
-            git(".", "commit-tree", tree, "-p", base, "-m", message).decode().strip()
-        )
-        # Two independent writers must re-evaluate both policy and pins after a race.
-        git(
-            ".",
-            "update-ref",
-            "--stdin",
-            data=(f"verify {MAIN} {main}\nupdate {INDEX} {commit} {base}\n").encode(),
-        )
-        return commit
+        return stage("write-tree").decode().strip()
+
+
+def append(main, base, path, record, receipt):
+    tree = release_tree(base, path, record)
+    message = f"Publish {path}\n\nPolicy: {main}\n{receipt}"
+    commit = git(".", "commit-tree", tree, "-p", base, "-m", message).decode().strip()
+    # Two independent writers must re-evaluate both policy and pins after a race.
+    git(
+        ".",
+        "update-ref",
+        "--stdin",
+        data=(f"verify {MAIN} {main}\nupdate {INDEX} {commit} {base}\n").encode(),
+    )
+    return commit
 
 
 def accept(repo, oid, publisher, version, apply):
