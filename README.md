@@ -1,9 +1,9 @@
 # Spore Registry
 
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
-A release is published when its reviewed record lands on `main`. Source stays
-in the package's Git repository. There is no upload service, database, install
-script or native plugin here.
+Until [signed publication](PUBLISHING.md) is enabled, a release is published
+when its reviewed record lands on `main`. Source stays in the package's Git
+repository. There is no upload service, database, install script or native plugin here.
 
 ## Find and use a package
 
@@ -76,7 +76,8 @@ toolchain to run the new version and change the offline default.
 ## Git index v1
 
 - Fetch `refs/heads/main` from `https://github.com/spore-lang/spore-registry`.
-  Read one tree, never a mix of revisions. [config.toml](config.toml) declares
+  Only a reviewed `publish.toml` switches compatible clients to `refs/heads/index`.
+  Read one release tree, never a mix of revisions. [config.toml](config.toml) declares
   `format = 1`. Unknown formats are errors.
 - `packages/<name>/<version>.toml` is the lookup key. Names match
   `[a-z][a-z0-9_-]*`. Versions are SemVer with unsigned 64-bit core components,
@@ -128,9 +129,14 @@ The CLI also checks the locked version constraints, the platform and the
 program. A new fetch requires active releases for both tool and dependencies.
 Neither a lock nor a record grants file, terminal or subprocess access.
 
-## Publish by pull request
+## Publish a release
 
-Use Python 3.11+ and Git. From the index root:
+With [signed publication](PUBLISHING.md), register a name and its authorized
+keys by PR once, then use `spore publish` in the source repository. Merely
+installing the verifier does not enable this protocol. Test it locally with
+`python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`).
+
+Until activation, submit each version by pull request. From the index root:
 
 ```sh
 python3 index.py --add https://github.com/OWNER/REPO FULL_COMMIT_ID

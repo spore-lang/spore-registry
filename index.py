@@ -29,15 +29,17 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def git(directory, *args):
+def git(directory, *args, data=None, index_file=None):
     return subprocess.check_output(
         ["git", "-c", "credential.helper=", *args],
         cwd=directory,
+        input=data,
         env={
             **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
             "GIT_ALLOW_PROTOCOL": "https",
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_REPLACE_OBJECTS": "1",
+            **({"GIT_INDEX_FILE": str(index_file)} if index_file else {}),
         },
     )
 
@@ -55,20 +57,59 @@ def check_version(version):
     )
 
 
-def check_requirement(req):
+def comparison_key(version):
+    core, _, pre = version.partition("-")
+    # A release sorts after all prereleases; numeric identifiers have no size limit.
+    labels = tuple((0, len(s), s) if s.isdigit() else (1, s) for s in pre.split("."))
+    return tuple(map(int, core.split("."))), labels if pre else ((2,),)
+
+
+def matches(op, actual, bound):
+    version, pre = actual
+    prefix, minimum = bound
+    core = version[: len(prefix)]
+    if op == "^":
+        fixed = next((i + 1 for i, n in enumerate(prefix) if n), len(prefix))
+        return (
+            core[:fixed] == prefix[:fixed]
+            and core >= prefix
+            and (len(prefix) < 3 or core > prefix or pre >= minimum)
+        )
+    if op == "~":
+        return core[:2] == prefix[:2] and (core, pre) >= bound
+    equal = (core, pre) == bound
+    if op == "=":
+        return equal
+    if equal:
+        return op.endswith("=")
+    if len(prefix) < 3 and core == prefix:
+        return False
+    return (core, pre) > bound if op.startswith(">") else (core, pre) < bound
+
+
+def check_requirement(req, pinned=None):
     require(isinstance(req, str), "registry dependencies must be strings")
-    if req == "*":
-        return
-    parts = req.split(",")
+    parts = [] if req == "*" else req.split(",")
     require(len(parts) <= 32, "too many version comparators")
+    actual = comparison_key(pinned) if pinned else None
+    eligible = not pinned or "-" not in pinned
     for part in parts:
-        version = re.sub(r"^(?:[<>]=?|[=~^]) *", "", part.strip(" "))
+        text = part.strip(" ")
+        operator = re.match(r"[<>]=?|[=~^]", text)
+        op = operator[0] if operator else "^"
+        version = text.removeprefix(op).lstrip(" ")
         if re.fullmatch(rf"{NUMBER}(?:\.{NUMBER})?", version):
-            version += ".0" * (2 - version.count("."))
-        check_version(version)
+            check_version(version + ".0" * (2 - version.count(".")))
+        else:
+            check_version(version)
+        if actual:
+            bound = comparison_key(version)
+            require(matches(op, actual, bound), f"pin {pinned} does not satisfy {req}")
+            eligible |= "-" in version and actual[0] == bound[0]
+    require(eligible, f"prerelease {pinned} not opted into by {req}")
 
 
-def describe(directory, url, rev, subdir=None, registry=None):
+def describe(directory, url, rev, subdir=None, registry=None, *, expected_type=None):
     require(git(directory, "cat-file", "-t", rev) == b"commit\n", "not a commit")
     tool = subdir is not None
     if tool and subdir != "":
@@ -112,6 +153,8 @@ def describe(directory, url, rev, subdir=None, registry=None):
     require(NAME.fullmatch(name), "invalid package name")
     check_version(version)
     require(package.keys() == {"name", "version", "type"}, "unexpected package fields")
+    if expected_type is not None:
+        require(package["type"] == expected_type, "unexpected registered package type")
     if tool:
         require(
             package["type"] == "application"
@@ -132,6 +175,10 @@ def describe(directory, url, rev, subdir=None, registry=None):
         "invalid platform declaration",
     )
     deps = manifest.get("dependencies", {})
+    require(isinstance(deps, dict), "invalid dependencies")
+    for dep, req in deps.items():
+        require(NAME.fullmatch(dep) and dep != name, f"invalid dependency: {dep}")
+        check_requirement(req)
     if "platform" in manifest:
         fields = {
             "contract-module",
@@ -142,7 +189,9 @@ def describe(directory, url, rev, subdir=None, registry=None):
         }
         platform = manifest["platform"]
         require(
-            platform.keys() == fields and "project" not in manifest,
+            isinstance(platform, dict)
+            and platform.keys() == fields
+            and "project" not in manifest,
             "invalid platform fields",
         )
         require(
@@ -156,7 +205,10 @@ def describe(directory, url, rev, subdir=None, registry=None):
         host = platform["host-module"]
         contract = platform["contract-module"]
         require(
-            isinstance(exposed, list) and host != contract and host not in exposed,
+            isinstance(exposed, list)
+            and host != contract
+            and host not in exposed
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", platform["adapter-function"]),
             "invalid platform exports",
         )
         for module in [host, contract, *exposed]:
@@ -168,19 +220,25 @@ def describe(directory, url, rev, subdir=None, registry=None):
         project = manifest["project"]
         fields = {"platform", "default-entry"} if tool else {"platform"}
         require(
-            project.keys() == fields and project["platform"] in deps,
+            isinstance(project, dict)
+            and project.keys() == fields
+            and project["platform"] in deps,
             "expected a direct platform dependency",
         )
     if tool:
         entries = manifest["entries"]
         default = project["default-entry"]
         require(
-            isinstance(default, str) and default and entries.keys() == {default},
+            isinstance(default, str)
+            and default
+            and isinstance(entries, dict)
+            and entries.keys() == {default},
             "expected one default tool entry",
         )
         entry = entries[default]
         require(
-            entry.keys() == {"path", "binding"}
+            isinstance(entry, dict)
+            and entry.keys() == {"path", "binding"}
             and f"src/{entry['path']}".encode() in files
             and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entry["binding"]),
             "invalid tool entry",
@@ -190,13 +248,11 @@ def describe(directory, url, rev, subdir=None, registry=None):
             lock.keys() == {"format", "root", "packages"}
             and type(lock["format"]) is int
             and lock["format"] == 1
-            and lock["root"] == deps,
+            and lock["root"] == deps
+            and isinstance(lock["packages"], dict),
             "expected a matching registry-only tool lock",
         )
         validate_graph(name, deps, lock["packages"], registry)
-    for dep, req in deps.items():
-        require(NAME.fullmatch(dep) and dep != name, f"invalid dependency: {dep}")
-        check_requirement(req)
     digest = hashlib.sha256(b"spore-tool-v1\0" if tool else b"spore-package-v1\0")
     for path, contents in sorted(files.items()):
         for data in (path, contents):
@@ -217,18 +273,19 @@ def describe(directory, url, rev, subdir=None, registry=None):
 
 def validate_graph(name, deps, packages, registry):
     seen = set()
-    pending = list(deps)
+    pending = list(deps.items())
     while pending:
-        dep = pending.pop()
-        if dep in seen:
-            continue
+        dep, requirement = pending.pop()
         require(
             dep in packages and dep != name and NAME.fullmatch(dep),
             f"invalid tool pin: {dep}",
         )
-        seen.add(dep)
         pin = packages[dep]
         check_version(pin["version"])
+        check_requirement(requirement, pin["version"])
+        if dep in seen:
+            continue
+        seen.add(dep)
         path = f"packages/{dep}/{pin['version']}.toml"
         require(path in registry, f"unregistered tool dependency: {path}")
         expected = {"dependencies": {}, **registry[path]}
@@ -236,7 +293,7 @@ def validate_graph(name, deps, packages, registry):
         require(
             {"dependencies": {}, **pin} == expected, f"tool lock differs from {path}"
         )
-        pending.extend(pin.get("dependencies", {}))
+        pending.extend(pin.get("dependencies", {}).items())
     require(seen == packages.keys(), "unused tool pins")
     graphlib.TopologicalSorter(
         {k: v.get("dependencies", {}) for k, v in packages.items()}
@@ -271,8 +328,10 @@ def validate(entries, previous=None, fetch=release):
                 not entry.get("yanked", False), f"new release is already yanked: {path}"
             )
         if path.startswith("tools/"):
+            # Historical tools remain verifiable after a dependency is yanked.
+            available = entries if previous is None else active(entries)
             expected, record = fetch(
-                entry["git"], entry["rev"], entry["directory"], entries
+                entry["git"], entry["rev"], entry["directory"], available
             )
         else:
             expected, record = fetch(entry["git"], entry["rev"])
@@ -282,11 +341,15 @@ def validate(entries, previous=None, fetch=release):
             path == expected and actual == record,
             f"metadata does not match source: {path}",
         )
-        for dep in record["dependencies"]:
-            require(
-                any(p.startswith(f"packages/{dep}/") for p in entries),
-                f"unregistered dependency: {dep}",
-            )
+        check_dependencies(record, entries)
+
+
+def check_dependencies(record, entries):
+    for dep in record["dependencies"]:
+        require(
+            any(p.startswith(f"packages/{dep}/") for p in entries),
+            f"unregistered dependency: {dep}",
+        )
 
 
 def comparison_base(ref, entries):
@@ -304,6 +367,12 @@ def comparison_base(ref, entries):
     return previous
 
 
+def check_format(data):
+    require(
+        data == {"format": 1} and type(data["format"]) is int, "invalid index format"
+    )
+
+
 def read_index(base=None):
     if base:
         paths = (
@@ -318,10 +387,7 @@ def read_index(base=None):
         }
     config = Path("config.toml")
     require(not config.is_symlink() and config.is_file(), "invalid config.toml")
-    data = tomllib.loads(config.read_text(encoding="utf-8"))
-    require(
-        data == {"format": 1} and type(data["format"]) is int, "invalid index format"
-    )
+    check_format(tomllib.loads(config.read_text(encoding="utf-8")))
     entries = {}
     for root in (Path("packages"), Path("tools")):
         require(not root.is_symlink(), f"invalid {root} directory")
@@ -351,6 +417,22 @@ def read_records(root):
     return entries
 
 
+def active(entries):
+    return {path: pin for path, pin in entries.items() if not pin.get("yanked")}
+
+
+def render(entry):
+    lines = [
+        f"{key} = {json.dumps(value)}"
+        for key, value in entry.items()
+        if key != "dependencies"
+    ]
+    if deps := entry.get("dependencies"):
+        lines.extend(["", "[dependencies]"])
+        lines.extend(f"{key} = {json.dumps(req)}" for key, req in sorted(deps.items()))
+    return "\n".join(lines) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -371,9 +453,8 @@ def main():
         name, entry = release(
             *args.add,
             "" if args.tool == "." else args.tool,
-            read_index() if args.tool is not None else None,
+            active(read_index()) if args.tool is not None else None,
         )
-        deps = entry.pop("dependencies")
         path = Path(name)
         require(
             not any(parent.is_symlink() for parent in path.parents),
@@ -381,12 +462,7 @@ def main():
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as output:
-            for key, value in entry.items():
-                print(f"{key} = {json.dumps(value)}", file=output)
-            if deps:
-                print("\n[dependencies]", file=output)
-                for key, req in sorted(deps.items()):
-                    print(f"{key} = {json.dumps(req)}", file=output)
+            output.write(render(entry))
         print(name)
     else:
         entries = read_index()

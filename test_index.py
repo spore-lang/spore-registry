@@ -165,6 +165,17 @@ sha256="{record["sha256"]}"
         )
         with self.assertRaisesRegex(ValueError, "unregistered tool dependency"):
             index.describe(self.repo, URL, rev, "apps/calc", {})
+        withdrawn = {package: {**record, "yanked": True}}
+        with self.assertRaisesRegex(ValueError, "unregistered tool dependency"):
+            index.validate(
+                {**withdrawn, path: entry},
+                withdrawn,
+                lambda *args: index.describe(self.repo, *args),
+            )
+        index.validate(
+            {**withdrawn, path: entry},
+            fetch=lambda *args: index.describe(self.repo, *args),
+        )
         with self.assertRaises(ValueError):
             index.validate(
                 {**registry, path: {**entry, "directory": "other"}},
@@ -184,6 +195,23 @@ sha256="{record["sha256"]}"
         lock.unlink()
         with self.assertRaisesRegex(ValueError, "tool lock"):
             index.describe(self.repo, URL, self.commit(), "apps/calc", registry)
+
+    def test_tool_lock_must_satisfy_every_edge_including_shared_dependencies(self):
+        math = {"version": "0.2.1-alpha.10"}
+        parent = {"version": "1.1.0", "dependencies": {"math": "=0.2.1-alpha.10"}}
+        pins = {"math": math, "parent": parent}
+        registry = {f"packages/{k}/{v['version']}.toml": v for k, v in pins.items()}
+        deps = {"math": ">=0.2.1-alpha.2, <0.3.0", "parent": "~1.1"}
+        index.validate_graph("calc", deps, pins, registry)
+        for change in (
+            {"math": "*"},
+            {"math": ">=0.2.0-alpha.2"},
+            {"math": "=0.2.1-alpha.2"},
+            {"parent": "^0.1"},
+            {"parent": "<1.1"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                index.validate_graph("calc", {**deps, **change}, pins, registry)
 
     def test_deny_local_paths_floating_pins_and_linked_sources(self):
         for url, rev in (
