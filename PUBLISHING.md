@@ -28,8 +28,11 @@ have separate registrations and version histories.
 
 Check each OpenPGP primary fingerprint independently. Store the ASCII-armored
 **public** key in `maintainers/<FINGERPRINT>.asc` using 40 uppercase hex digits.
-A listed key authorizes new versions of this subject only. Review additions,
-removals, transfers and withdrawals by PR. Removing a key or changing the rule
+CI checks the registration and imports each referenced file in isolation, even
+before activation. It must contain just the named primary key, with signing
+capability on the primary or a subkey. A listed key authorizes new versions
+of this subject only. Review additions, removals, transfers and withdrawals
+by PR. Removing a key or changing the rule
 invalidates unprocessed requests under the old rule, not existing pins. Pause
 remote writes during emergency revocation. Never grant source maintainers index
 write access or put private material here.
@@ -177,7 +180,16 @@ commit SHA. Exit 0 only after confirming the remote write.
 3. Only after the runner and writer are ready, review a `main:publish.toml`
    containing `format = 1` and
    `registry = "https://github.com/spore-lang/spore-registry"`. This activates
-   both public reads from `index` and signed requests. Fail closed on missing
-   data. To roll back, stop the writer, reconcile **all** accepted records back
-   to `main` through review, verify equality, then remove the marker. Never
-   rewind a catalog.
+   both public reads from `index` and signed requests. Do not change the catalog
+   in the activation PR.
+
+For transitions, stop writes and fetch the registry branches before running
+`python3 index.py --base origin/main` on the committed proposal. CI uses the
+base repository's `refs/remotes/origin/index`. It requires identical Git trees
+for `config.toml`, `packages/` and `tools/` at activation, backfill and marker
+removal. It cannot verify branch protection or stop a concurrent writer.
+
+To roll back, keep writes paused. Copy the **entire** catalog from `index` back
+to `main` through review, including versions published and then withdrawn after
+activation. Remove the marker only after checking equality again. Never rewind
+a catalog. An ordinary release PR still cannot introduce a withdrawn version.

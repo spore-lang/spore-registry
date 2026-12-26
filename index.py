@@ -11,22 +11,17 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-ALPHA_RESET_BASE = "b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad"
+import policy
+from policy import NAME, REPOSITORY, require
 
-NAME = re.compile(r"[a-z][a-z0-9_-]*")
+ALPHA_RESET_BASE = "b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad"
+REMOTE_INDEX = "refs/remotes/origin/index"
+
 NUMBER = r"(?:0|[1-9][0-9]*)"
 IDENTIFIER = rf"(?:{NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = re.compile(
     rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{IDENTIFIER}(?:\.{IDENTIFIER})*)?"
 )
-REPOSITORY = re.compile(
-    r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*"
-)
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def git(directory, *args, data=None, index_file=None):
@@ -310,8 +305,8 @@ def release(url, rev, subdir=None, registry=None):
         return describe(repo, url, rev, subdir, registry)
 
 
-def validate(entries, previous=None, fetch=release):
-    for path, old in (previous or {}).items():
+def check_history(entries, previous):
+    for path, old in previous.items():
         require(path in entries, f"release removed: {path}")
         new = entries[path]
         require(
@@ -319,6 +314,11 @@ def validate(entries, previous=None, fetch=release):
             or (not old.get("yanked", False) and new == {**old, "yanked": True}),
             f"immutable release: {path}",
         )
+
+
+def validate(entries, previous=None, fetch=release):
+    if previous is not None:
+        check_history(entries, previous)
     for path, entry in entries.items():
         require(type(entry.get("yanked", False)) is bool, f"invalid yank: {path}")
         if previous is not None:
@@ -352,12 +352,38 @@ def check_dependencies(record, entries):
         )
 
 
-def comparison_base(ref, entries):
-    if ref is None:
-        return None
+def catalog_tree(commit):
+    return git(".", "ls-tree", "-z", commit, "--", "config.toml", "packages", "tools")
+
+
+def protected_index():
+    # Full-history checkout supplies the base repository's branch, not a PR tag.
+    commit = git(".", "show-ref", "--verify", "--hash", REMOTE_INDEX).decode().strip()
+    check_format(tomllib.loads(git(".", "show", f"{commit}:config.toml").decode()))
+    return commit
+
+
+def comparison_base(ref, entries, *, enabled):
     commit = git(".", "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
     base = commit.decode().strip()
     previous = read_index(base)
+    was_enabled = bool(git(".", "ls-tree", "-z", base, "--", "publish.toml"))
+    if enabled or was_enabled:
+        remote = protected_index()
+        live = read_index(remote)
+        check_history(live, previous)
+        tree = catalog_tree("HEAD")
+        changed = entries != previous or tree != catalog_tree(base)
+        if not was_enabled:
+            require(not changed, "activate separately from catalog changes")
+        if enabled != was_enabled or changed:
+            require(
+                entries == live and tree == catalog_tree(remote),
+                "catalog must match the protected index",
+            )
+            # Releases copied back from the index are historical, including their yanks.
+            return live
+        return previous
     # Only the exact pre-Alpha withdrawal set may disappear from this commit.
     # Recheck every surviving source instead of trusting the old index.
     if base == ALPHA_RESET_BASE and entries == {
@@ -465,8 +491,13 @@ def main():
             output.write(render(entry))
         print(name)
     else:
-        entries = read_index()
-        validate(entries, comparison_base(args.base, entries))
+        enabled = policy.review()
+        if args.base is None:
+            entries = read_index(protected_index() if enabled else None)
+            validate(entries)
+        else:
+            entries = read_index()
+            validate(entries, comparison_base(args.base, entries, enabled=enabled))
         print(f"checked {len(entries)} release(s)")
 
 

@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import index
-from index import git, require
+import policy
+from index import git
+from policy import PUBLIC, require
 
 MAIN = "refs/heads/main"
 INDEX = "refs/heads/index"
-PUBLIC = "https://github.com/spore-lang/spore-registry"
 FAILURES = (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError)
 
 
@@ -39,39 +40,9 @@ def blob(commit, path):
 
 
 def registration(main, scope, subject):
-    kind, _, name = subject.partition("/")
-    require(
-        kind in ("packages", "tools") and index.NAME.fullmatch(name), "invalid subject"
-    )
+    kind = policy.subject_kind(subject)
     raw = blob(main, f"publishers/{subject}.toml")
-    rule = tomllib.loads(raw.decode())
-    fields = {"repository", "repository-id", "owner-id", "type", "publish"}
-    if kind == "tools":
-        fields.add("directory")
-        require(rule["type"] == "application", "expected tool application")
-        require(
-            re.fullmatch(r"(?:[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)?", rule["directory"]),
-            "invalid tool directory",
-        )
-    else:
-        require(rule["type"] in ("package", "platform"), "invalid package type")
-    require(
-        rule.keys() == fields
-        and isinstance(rule["publish"], dict)
-        and rule["publish"].keys() == {"keys"},
-        "invalid registration",
-    )
-    for key in ("repository-id", "owner-id"):
-        require(type(rule[key]) is int and rule[key] > 0, f"invalid {key}")
-    url = "https://github.com/" + rule["repository"]
-    require(index.REPOSITORY.fullmatch(url), "invalid repository")
-    keys = rule["publish"]["keys"]
-    require(
-        isinstance(keys, list)
-        and keys
-        and all(re.fullmatch(r"[A-F0-9]{40}", k) for k in keys),
-        "expected OpenPGP primary fingerprints",
-    )
+    rule, url = policy.registration(kind, raw)
     return Publisher(main, scope, subject, rule, hashlib.sha256(raw).hexdigest(), url)
 
 
@@ -98,30 +69,12 @@ def check_origin(rule):
 def verify(main, keys, tag, signed, signature):
     # Use only the registration's reviewed public keys, not the runner's keyring.
     with tempfile.TemporaryDirectory() as home:
-        gpg = [
-            "gpg",
-            "--no-options",
-            "--homedir",
-            home,
-            "--batch",
-            "--no-auto-key-retrieve",
-            "--no-auto-key-import",
-            "--no-auto-check-trustdb",
-            "--no-autostart",
-        ]
         for key in keys:
-            public = blob(main, f"maintainers/{key}.asc")
-            require(
-                public.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"),
-                "expected public key",
-            )
-            subprocess.run(
-                [*gpg, "--import"], input=public, check=True, capture_output=True
-            )
+            policy.import_key(home, key, blob(main, f"maintainers/{key}.asc"))
         path = Path(home) / "signature.asc"
         path.write_bytes(signature)
         result = subprocess.run(
-            [*gpg, "--status-fd=1", "--verify", path, "-"],
+            [*policy.gpg(home), "--status-fd=1", "--verify", path, "-"],
             input=signed,
             check=False,
             capture_output=True,
@@ -239,13 +192,9 @@ def accept(repo, oid, publisher, version, apply):
 def publisher(subject, version, oid, scope):
     index.check_version(version)
     require(re.fullmatch(r"[0-9a-f]{40}", oid), "expected a full tag object ID")
-    policy = git(".", "rev-parse", "--verify", MAIN).decode().strip()
-    config = tomllib.loads(blob(policy, "publish.toml").decode())
-    require(
-        config == {"format": 1, "registry": scope} and type(config["format"]) is int,
-        "wrong publication scope",
-    )
-    return registration(policy, scope, subject)
+    main = git(".", "rev-parse", "--verify", MAIN).decode().strip()
+    policy.check_scope(blob(main, "publish.toml"), scope)
+    return registration(main, scope, subject)
 
 
 def fetch(repo, url, *refs):

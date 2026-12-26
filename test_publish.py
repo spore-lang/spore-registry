@@ -34,28 +34,31 @@ class PublicationTests(unittest.TestCase):
         cls.addClassCleanup(
             subprocess.run, ["gpgconf", "--kill", "gpg-agent"], check=True
         )
-        for user in ("Owner", "Other"):
-            subprocess.run(
-                [
-                    "gpg",
-                    "--batch",
-                    "--passphrase",
-                    "",
-                    "--quick-generate-key",
-                    f"{user} <{user}@example.org>",
-                    "ed25519",
-                    "sign",
-                    "1d",
-                ],
-                check=True,
-                capture_output=True,
-            )
-        keys = subprocess.check_output(
-            ["gpg", "--no-auto-check-trustdb", "--with-colons", "--list-keys"]
-        ).decode()
-        cls.owner, cls.other = [
-            s.split(":")[9] for s in keys.splitlines() if s.startswith("fpr:")
-        ]
+        cls.owner = cls.generate_key("Owner", "sign")
+        cls.other = cls.generate_key("Other", "sign")
+
+    @staticmethod
+    def generate_key(user, usage):
+        result = subprocess.check_output(
+            [
+                "gpg",
+                "--batch",
+                "--passphrase",
+                "",
+                "--status-fd=1",
+                "--quick-generate-key",
+                f"{user} <{user}@example.org>",
+                "ed25519",
+                usage,
+                "1d",
+            ],
+            stderr=subprocess.PIPE,
+        )
+        return next(
+            line.split()[-1].decode()
+            for line in result.splitlines()
+            if line.startswith(b"[GNUPG:] KEY_CREATED ")
+        )
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir=self.home)
@@ -156,6 +159,129 @@ keys = ["{self.owner}"]
 
     def tip(self):
         return git(self.registry, "rev-parse", "refs/heads/index")
+
+    def review(self, base, *, error=None):
+        result = subprocess.run(
+            [sys.executable, index.__file__, "--base", base],
+            cwd=self.policy,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if error:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(error, result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def legacy(self):
+        (self.policy / "publish.toml").unlink()
+        path, record = self.sign("1.0.0")
+        entry = self.policy / path
+        entry.parent.mkdir(parents=True)
+        entry.write_text(index.render(record))
+        return self.commit(self.policy).decode().strip()
+
+    def test_review_checks_the_registered_primary_key_even_before_activation(self):
+        base = self.legacy()
+        self.review(base)
+        key = self.policy / f"maintainers/{self.owner}.asc"
+        key.unlink()
+        self.commit(self.policy)
+        self.review(base, error="missing public key")
+        for users in ([self.other], [self.owner, self.other]):
+            key.write_bytes(
+                subprocess.check_output(["gpg", "--armor", "--export", *users])
+            )
+            self.commit(self.policy)
+            self.review(base, error="expected one signing key")
+        key.write_bytes(
+            subprocess.check_output(["gpg", "--armor", "--export", self.owner])
+        )
+        rule = self.policy / "publishers/packages/math.toml"
+        rule.write_text(self.rule.replace("owner-id = 456", "owner-id = 0"))
+        self.commit(self.policy)
+        self.review(base, error="invalid owner-id")
+
+    def test_a_certification_key_needs_a_signing_subkey(self):
+        base = self.legacy()
+        key = self.generate_key("Publisher", "cert")
+        rule = self.policy / "publishers/packages/math.toml"
+        rule.write_text(self.rule.replace(self.owner, key))
+        public = self.policy / f"maintainers/{key}.asc"
+        public.write_bytes(subprocess.check_output(["gpg", "--armor", "--export", key]))
+        self.commit(self.policy)
+        self.review(base, error="no signing capability")
+        subprocess.run(
+            [
+                "gpg",
+                "--batch",
+                "--passphrase",
+                "",
+                "--quick-add-key",
+                key,
+                "ed25519",
+                "sign",
+                "1d",
+            ],
+            check=True,
+        )
+        public.write_bytes(subprocess.check_output(["gpg", "--armor", "--export", key]))
+        self.commit(self.policy)
+        self.review(base)
+
+    def test_switch_and_rollback_require_the_protected_catalog_including_yanks(self):
+        base = self.legacy()
+        marker = self.policy / "publish.toml"
+        marker.write_text('format = 1\nregistry = "local"\n')
+        self.commit(self.policy)
+        self.review(base, error="wrong publication scope")
+        marker.write_text(f'format = 1\nregistry = "{publish.PUBLIC}"\n')
+        active = self.commit(self.policy).decode().strip()
+        remote = "refs/remotes/origin/index"
+        self.review(base, error=remote)
+        git(self.policy, "update-ref", remote, "index")
+        self.review(base, error="release removed")
+        git(self.policy, "update-ref", remote, base)
+        self.review(base)
+
+        # An accepted release can be withdrawn before its first appearance on main.
+        git(self.policy, "switch", "-qc", "accepted", base)
+        path, pin = self.sign("1.1.0")
+        record = self.policy / path
+        record.write_text(index.render(pin))
+        self.commit(self.policy)
+        record.write_text(index.render({**pin, "yanked": True}))
+        self.commit(self.policy)
+        git(self.policy, "update-ref", remote, "HEAD")
+        git(self.policy, "switch", "-q", "main")
+        self.review(base, error="match the protected index")
+        self.review(active)
+        record.write_text(index.render(pin))
+        self.commit(self.policy)
+        self.review(active, error="match the protected index")
+        record.unlink()
+        marker.unlink()
+        self.commit(self.policy)
+        self.review(active, error="match the protected index")
+        record.write_text(index.render(pin))
+        self.commit(self.policy)
+        self.review(active, error="match the protected index")
+        record.write_text(index.render({**pin, "yanked": True}) + "# changed\n")
+        self.commit(self.policy)
+        self.review(active, error="match the protected index")
+        git(self.policy, "restore", f"--source={remote}", "--", path)
+        git(self.policy, "restore", f"--source={active}", "--", "publish.toml")
+        backfill = self.commit(self.policy).decode().strip()
+        self.review(active)
+        marker.unlink()
+        retired = self.commit(self.policy).decode().strip()
+        self.review(backfill)
+        # The ordinary legacy path still forbids adding an already withdrawn pin.
+        self.review(base, error="new release is already yanked")
+        record.write_text(index.render(pin))
+        self.commit(self.policy)
+        self.review(retired, error="immutable release")
 
     def test_preview_append_and_replay(self):
         version = "1.0.0-alpha.1"

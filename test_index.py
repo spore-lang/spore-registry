@@ -77,7 +77,7 @@ class ReleaseTests(unittest.TestCase):
         retired.write_text('version="0.1.0"\nyanked=true\n')
 
         def verify(entries):
-            previous = index.comparison_base("HEAD", entries)
+            previous = index.comparison_base("HEAD", entries, enabled=False)
             index.validate(
                 entries, previous, lambda url, rev: index.describe(self.repo, url, rev)
             )

@@ -153,7 +153,9 @@ For a tool, append `--tool .` or a subdirectory such as `--tool examples/semver`
 to `--add`. See the [SemVer tool record](tools/semver/0.0.1-alpha.1.toml).
 `--add` creates one record without overwriting a version. Submit that file by PR.
 CI checks new records against the pinned sources and compares existing records
-with the base commit. `python3 index.py` without arguments rechecks every source.
+with the base commit. `python3 index.py` without arguments rechecks every source
+in the working catalog before activation and in `origin/index` afterwards. Fetch
+the registry branches first. See [activation and rollback](PUBLISHING.md#activation-and-hosting).
 This verifies metadata, not compilation, proof validity or provider compatibility;
 test the actual package with the consuming application before submission.
 
