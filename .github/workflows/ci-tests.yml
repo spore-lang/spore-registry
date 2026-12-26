@@ -1,4 +1,4 @@
-name: Registry
+name: CI - Tests
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   # Each main push verifies a different range of published records.
-  group: registry-${{ github.event.pull_request.number || github.sha }}
+  group: ci-tests-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
