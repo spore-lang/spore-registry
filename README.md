@@ -1,9 +1,9 @@
 # Spore Registry
 
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
-A release is published when its reviewed record lands on `main`. Source stays
-in the package's Git repository. There is no upload service, database, install
-script or native plugin here.
+Until [signed publication](PUBLISHING.md) is enabled, a release is published
+when its reviewed record lands on `main`. Source stays in the package's Git
+repository. Resolving packages needs only Git, not the submission service.
 
 ## Find and use a package
 
@@ -76,7 +76,8 @@ toolchain to run the new version and change the offline default.
 ## Git index v1
 
 - Fetch `refs/heads/main` from `https://github.com/spore-lang/spore-registry`.
-  Read one tree, never a mix of revisions. [config.toml](config.toml) declares
+  Only a reviewed `publish.toml` switches compatible clients to `refs/heads/index`.
+  Read one release tree, never a mix of revisions. [config.toml](config.toml) declares
   `format = 1`. Unknown formats are errors.
 - `packages/<name>/<version>.toml` is the lookup key. Names match
   `[a-z][a-z0-9_-]*`. Versions are SemVer with unsigned 64-bit core components,
@@ -128,9 +129,19 @@ The CLI also checks the locked version constraints, the platform and the
 program. A new fetch requires active releases for both tool and dependencies.
 Neither a lock nor a record grants file, terminal or subprocess access.
 
-## Publish by pull request
+## Publish a release
 
-Use Python 3.11+ and Git. From the index root:
+With [signed publication](PUBLISHING.md), register a name and its authorized
+keys by PR once, then use `spore publish` in the source repository. It pushes
+a signed tag and explicitly submits it for verification. The registry never
+scans for tags. Check `spore publish --status` if the response is lost.
+Only an active record in the Git index confirms publication.
+
+This protocol is not enabled by installing the verifier. Test locally with
+`python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`)
+and `node --test worker.test.mjs` (Node.js 22+).
+
+Until activation, submit each version by pull request. From the index root:
 
 ```sh
 python3 index.py --add https://github.com/OWNER/REPO FULL_COMMIT_ID
@@ -142,7 +153,9 @@ For a tool, append `--tool .` or a subdirectory such as `--tool examples/semver`
 to `--add`. See the [SemVer tool record](tools/semver/0.0.1-alpha.1.toml).
 `--add` creates one record without overwriting a version. Submit that file by PR.
 CI checks new records against the pinned sources and compares existing records
-with the base commit. `python3 index.py` without arguments rechecks every source.
+with the base commit. `python3 index.py` without arguments rechecks every source
+in the working catalog before activation and in `origin/index` afterwards. Fetch
+the registry branches first. See [activation and rollback](PUBLISHING.md#activation-and-hosting).
 This verifies metadata, not compilation, proof validity or provider compatibility;
 test the actual package with the consuming application before submission.
 
