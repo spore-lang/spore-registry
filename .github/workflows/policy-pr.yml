@@ -1,4 +1,4 @@
-name: "CI - PR Checks"
+name: Policy - PR
 
 on:
   pull_request:
@@ -9,7 +9,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
+  group: policy-pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

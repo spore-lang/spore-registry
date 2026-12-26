@@ -1,4 +1,4 @@
-name: "CI - Static Checks"
+name: CI - Static Checks
 
 on:
   push:
