@@ -7,10 +7,15 @@ repository. Resolving packages needs only Git, not the submission service.
 
 ## Find and use a package
 
-Browse [packages](packages/) or search a checkout, for example with
-`git ls-tree --name-only HEAD:packages | grep cli`. To list the versions of
-`basic-cli`, inspect `HEAD:packages/basic-cli`. Read a single release with
-`git show HEAD:packages/basic-cli/0.0.1-alpha.3.toml`.
+Before activation, browse [packages](packages/) and [tools](tools/) on `main`.
+Once `main` contains `publish.toml`, new releases and withdrawals appear on
+`index` instead. In a fresh clone after activation:
+
+```sh
+git ls-tree --name-only origin/index:packages | grep cli
+git ls-tree --name-only origin/index:packages/basic-cli
+git show origin/index:packages/basic-cli/0.0.1-alpha.3.toml
+```
 
 With Spore `0.0.1-alpha.3`, declare the platform dependency in `spore.toml`:
 
@@ -26,12 +31,15 @@ does not opt into prereleases. An application cannot select a second platform.
 `spore fetch` resolves missing locks; commit `spore.lock` with the application.
 `spore fetch --locked` restores the reviewed graph without consulting the index.
 `spore update` re-resolves explicitly. Checks, tests, builds and runs use local
-sources, not the index. For a review before merge, point `SPORE_REGISTRY` at
-the absolute path of a trusted index checkout. Only its committed `HEAD` counts.
+sources, not the index.
+
+To review a proposed catalog, set `SPORE_REGISTRY` to the absolute path of a
+trusted checkout. Local resolution reads only its committed `HEAD`. After
+activation, check out `origin/index` to test the live catalog locally.
 
 ## Run a tool
 
-[Tools](tools/) are applications, not project dependencies. On Unix, use
+Tools are applications, not project dependencies. On Unix, use
 Spore `0.0.1-alpha.3` for `semver`, `sprout` and `utf8check` at `0.0.1-alpha.2`:
 
 ```sh
