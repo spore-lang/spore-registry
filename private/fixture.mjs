@@ -16,7 +16,7 @@ export function github(t) {
   server.head = server.base;
   server.message = `Resume publication\n\nPolicy: ${server.main}`;
   function snapshot(commit, files, name = repo.full_name) {
-    const root = {};
+    const root = Object.create(null);
     for (const [path, text] of Object.entries(files)) {
       const parts = path.split('/');
       const leaf = parts.pop();
@@ -76,6 +76,7 @@ export function github(t) {
       server.message = input.message.headline + '\n\n' + input.message.body;
       server.afterCommit?.();
       snapshot(server.head, server.files);
+      if (server.dropReply) { throw new Error('lost reply'); }
       const commit = { oid: server.head, parents: { nodes: [{ oid: parent }] } };
       return Response.json({ data: { createCommitOnBranch: { commit } } });
     }
