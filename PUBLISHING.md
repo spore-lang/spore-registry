@@ -188,10 +188,9 @@ It cannot sign for, or write into, a public-scope registry.
 
 ## Activation and hosting
 
-The private Worker must forward `/authorize/…` and `/publish/…` POSTs with the
-original signature bytes and `Content-Length` to a single-threaded WSGI process
-(`runner:application`). Preserve the status and response body. Use disposable
-storage and a Git commit identity. Limit CPU, memory and execution time.
+The service is not provisioned here. Bind the Worker to a private, single-threaded
+WSGI process (`runner:application`) with disposable storage and a Git commit
+identity. Enforce ingress rate limits and isolate runner resources and timeouts.
 Never run source code or expose writer credentials to verification. Only the
 trusted `SPORE_INDEX_WRITER` executable may promote a proposal. It runs from the
 bare repository with three arguments: policy SHA, index base SHA and proposed
