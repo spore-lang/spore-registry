@@ -13,6 +13,42 @@ from index import git
 from publish import INDEX, MAIN, PUBLIC
 
 
+class PromptTests(unittest.TestCase):
+    def test_only_the_github_password_prompt_requests_a_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for host in ("github.com", "github.com.example.org"):
+                result = subprocess.run(
+                    [
+                        "sh",
+                        "-c",
+                        r"""exec 3<&0 4>&1
+printf 'url=https://%s/spore-lang/spore-registry.git\n\n' "$1" |
+    git -c credential.username=x-access-token credential fill""",
+                        "sh",
+                        host,
+                    ],
+                    check=False,
+                    cwd=directory,
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_CONFIG_GLOBAL": os.devnull,
+                        "GIT_TERMINAL_PROMPT": "0",
+                        "GIT_ASKPASS": str(Path(__file__).parent / "private/askpass"),
+                    },
+                    input=b"fixture\n",
+                    capture_output=True,
+                    timeout=5,
+                )
+                if host == "github.com":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(result.stdout.startswith(b"?"))
+                    self.assertIn(b"password=fixture", result.stdout.splitlines())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+
+
 class WriterTests(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

@@ -65,9 +65,11 @@ def check_proposal(main, base, commit):
     )
 
 
-def transport(*args, protocol="https", **env):
+def transport(*args, protocol="https", pass_fds=(), **env):
     return subprocess.check_output(
         ["git", "-c", "http.followRedirects=false", *args],
+        stdin=subprocess.DEVNULL,
+        pass_fds=pass_fds,
         env={
             "PATH": os.environ["PATH"],
             "GIT_ALLOW_PROTOCOL": protocol,
@@ -87,7 +89,7 @@ def check_remote(main, tip):
     )
 
 
-def promote(main, base, commit):
+def promote(main, base, commit, *, prompt_fds=()):
     for oid in (main, base, commit):
         require(re.fullmatch(r"[0-9a-f]{40}", oid), "expected a full object ID")
     require(
@@ -130,6 +132,7 @@ def promote(main, base, commit):
                 REMOTE,
                 f"{commit}:{INDEX}",
                 GIT_ASKPASS=str(askpass),
+                pass_fds=prompt_fds,
             )
             check_remote(main, commit)
 

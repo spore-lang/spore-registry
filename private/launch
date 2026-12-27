@@ -1,0 +1,18 @@
+#!/usr/bin/python3 -EsB
+"""Enter the writer from the verifier's disposable bare registry."""
+
+import os
+import sys
+
+import writer
+
+os.environ.clear()
+os.environ.update(
+    PATH="/usr/bin:/bin",
+    SPORE_INDEX_LOCK="/srv/index.lock",
+    SPORE_INDEX_ASKPASS="/srv/askpass",
+)
+# Git owns its own stdin/stdout. Only its push gets the private prompt channel.
+os.dup2(0, 3)
+os.dup2(1, 4)
+writer.promote(*sys.argv[1:], prompt_fds=(3, 4))

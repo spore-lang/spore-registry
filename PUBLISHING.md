@@ -168,9 +168,8 @@ record**. The tree must match exactly. The receipt is not a substitute for the
 runner's signature checks.
 
 Set `SPORE_INDEX_WRITER` to an absolute path to a trusted launcher. From the
-runner's disposable bare registry it invokes
-`python3 /trusted/path/writer.py MAIN_SHA INDEX_BASE_SHA PROPOSAL_SHA` in the
-writer's isolated environment. Supply these only to the writer:
+runner's disposable bare registry it calls `writer.promote(main, base, commit)`
+in a separate process. Supply these only to the writer:
 
 - `SPORE_INDEX_LOCK`: absolute path to an existing file shared by **all** writers
   and the policy merge process. The writer takes a nonblocking exclusive Unix
@@ -179,8 +178,8 @@ writer's isolated environment. Supply these only to the writer:
   lock, pause and drain writers before changing policy, including revocations.
 - `SPORE_INDEX_ASKPASS`: absolute path to a trusted executable supplying a
   short-lived installation token for the registry's dedicated GitHub App.
-  Only the HTTPS push uses this helper. Do not give the runner the token or
-  access to the helper. Use a trusted `PATH`, not one from a source project.
+  Only the HTTPS push uses this helper. Never put credentials in the verifier's
+  environment. Use a trusted `PATH`, not one from a source project.
 
 The writer checks remote `main` and `index` before and after a normal
 fast-forward push to `refs/heads/index` alone. Git protects against a competing
@@ -188,6 +187,53 @@ append but cannot atomically check a separate GitHub `main`. A failed check,
 busy lock, refused push or lost response is not confirmation. The runner must
 refresh both branches and reverify; an already indexed release needs no push.
 Never use this path to create the branch, withdraw a version or change policy.
+
+## Private runner
+
+The same-account `RUNNER` service binding targets `spore-registry-runner`.
+[Its configuration](private/cloudflare.config.ts) has no public routes,
+`workers.dev`, previews or SSH. The single `Runner` Durable Object hosts a
+[Container](private/Dockerfile), not another receipt store. It admits one
+`/authorize` and one `/publish` at a time so a retry can authenticate during a
+write. Each POST runs `runner:application` in a separate single-threaded process
+with disposable Git and GPG directories. No HTTP server runs in the Container.
+The verifier reads blobs, never executes source, and accepts no command or URL.
+
+The [launcher](private/launch) passes a private pipe pair only to the checked
+push. The first input is exactly the declared number of signature bytes. Only
+[Git's password prompt](private/askpass) sends `?` before the final response.
+For `/publish` only, the private Worker then exchanges a short-lived RS256 JWT
+for a fresh installation token and answers once over stdin. Never log the pipe,
+request body, Git trace or GitHub response. `204` or `422` requires a clean
+process exit. A busy verifier, failed exchange, timeout or broken pipe yields
+`503`; the public receipt owner alone decides whether to retry.
+
+Build from a clean repository root with the [public Worker toolchain](https://github.com/spore-lang/spore-registry/pull/22)
+(Node.js 24.11+ LTS, pnpm 12) and a local Docker engine supporting `linux/amd64`.
+These checks do not deploy or need a private key. Run the last test only on an
+isolated engine: [Miniflare may grant FUSE privileges](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support).
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run check
+pnpm exec vp build private --config ./vite.config.ts --mode publish
+(cd private && ../node_modules/.bin/cf deploy --prebuilt --mode publish --dry-run --no-provision)
+node --test private/cloudflare.test.mjs
+```
+
+Only `--mode publish` enables verification. Provision `WRITER_KEY` **only** as a
+private Worker secret (base64 of the runtime PKCS#8 DER signing key, not the
+backup or its passphrase). Never expose it to builds, public Workers, containers
+or source repositories. The [exchange](private/github.mjs) pins App `6412615`,
+installation `197946702`, repository `1221324420` and `contents:write` with
+implicit metadata read. Verify the real grant before activation: it authorizes
+a repository, not a branch. Treat the image and the code handling its prompt as
+trusted together; Linux user IDs are not a sandbox for untrusted code here.
+
+The Container's `index.lock` is **local**. Before policy changes or rollouts,
+stop admissions, deploy the paused configuration (build without `--mode publish`)
+and confirm all previous writers have drained. Check both remote tips before
+resuming. A paused service returns `503`; GET still reads existing receipts.
 
 ## Activation and hosting
 
