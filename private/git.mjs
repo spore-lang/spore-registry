@@ -1,0 +1,113 @@
+import { available, objectId, requireValid } from './validation.mjs';
+
+export const registry = 'spore-lang/spore-registry';
+export const oid = /^[a-f0-9]{40}$/;
+const headers = {
+  'X-GitHub-Api-Version': '2026-03-10',
+  Accept: 'application/vnd.github+json',
+  'User-Agent': 'spore-registry',
+};
+
+// Honor GitHub's backoff in this isolate; only the public receipt schedules retries.
+const retryAt = new Map();
+async function request(url, { token, body, status = 200, limit = 2 << 20 } = {}) {
+  const bucket = token ? 'registry' : new URL(url).hostname;
+  available(Date.now() >= (retryAt.get(bucket) ?? 0));
+  const response = await fetch(url, {
+    redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000),
+    method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+    headers: { ...headers, ...(token && { Authorization: `Bearer ${token}` }),
+      ...(body && { 'Content-Type': 'application/json' }) },
+  });
+  if (response.status === 429 || response.status === 403) {
+    const seconds = Number(response.headers.get('retry-after'));
+    const reset = response.headers.get('x-ratelimit-remaining') === '0'
+      ? Number(response.headers.get('x-ratelimit-reset')) * 1000 : 0;
+    const until = Math.max(reset, Date.now() + seconds * 1000);
+    if (until > Date.now()) { retryAt.set(bucket, until); }
+  }
+  available(response.status === status);
+  const chunks = [];
+  for await (const chunk of response.body) {
+    limit -= chunk.length;
+    available(limit >= 0);
+    chunks.push(chunk);
+  }
+  return new Uint8Array(await new Blob(chunks).arrayBuffer());
+}
+
+export async function api(path, options) {
+  const bytes = await request(`https://api.github.com${path}`, options);
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+}
+
+export function read(repo, path = '', reader) {
+  available(!reader || repo === registry);
+  return api(`/repos/${repo}${path}`, { token: reader });
+}
+
+export async function ref(repo, name, reader) {
+  const data = await read(repo, '/git/ref/' + name, reader);
+  available(data.ref === 'refs/' + name && typeof data.object?.sha === 'string' &&
+    oid.test(data.object.sha) && typeof data.object.type === 'string');
+  if (name.startsWith('tags/')) { requireValid(data.object.type === 'tag', 'wrong reference type'); }
+  else { available(data.object.type === 'commit'); }
+  return data.object.sha;
+}
+
+// Read only the directories on the requested path. A truncated listing never proves absence.
+export class Snapshot {
+  constructor(repo, commit, reader) {
+    this.repo = repo;
+    this.commit = commit;
+    this.reader = reader;
+    this.trees = new Map();
+    this.remaining = 8 << 20;
+    this.entries = 0;
+  }
+
+  async tree(sha) {
+    if (this.trees.has(sha)) { return this.trees.get(sha); }
+    const data = await read(this.repo, '/git/trees/' + sha, this.reader);
+    available(data.sha === sha && data.truncated === false && Array.isArray(data.tree));
+    this.entries += data.tree.length;
+    available(this.entries <= 16_384 && this.trees.size < 128);
+    const entries = new Map();
+    for (const item of data.tree) {
+      available(typeof item.path === 'string' && item.path && !item.path.includes('/') &&
+        !entries.has(item.path) && typeof item.sha === 'string' && oid.test(item.sha) &&
+        typeof item.mode === 'string' && typeof item.type === 'string');
+      entries.set(item.path, item);
+    }
+    this.trees.set(sha, entries);
+    return entries;
+  }
+
+  async directory(path) {
+    let sha = this.commit;
+    for (const name of path ? path.split('/') : []) {
+      const entry = (await this.tree(sha)).get(name);
+      if (!entry) { return new Map(); }
+      requireValid(entry.type === 'tree' && entry.mode === '040000', 'invalid directory');
+      sha = entry.sha;
+    }
+    return this.tree(sha);
+  }
+
+  async entry(path) {
+    const slash = path.lastIndexOf('/');
+    const entries = await this.directory(slash < 0 ? '' : path.slice(0, slash));
+    return entries.get(path.slice(slash + 1));
+  }
+
+  async file(path, { source = false } = {}) {
+    const item = await this.entry(path);
+    requireValid(item?.type === 'blob' && (item.mode === '100644' || (source && item.mode === '100755')),
+      'missing or irregular file');
+    available(Number.isSafeInteger(item.size) && item.size >= 0 && item.size <= this.remaining);
+    this.remaining -= item.size;
+    const bytes = await request(`https://raw.githubusercontent.com/${this.repo}/${this.commit}/${path}`, { limit: item.size });
+    available(bytes.length === item.size && await objectId('blob', bytes) === item.sha);
+    return bytes;
+  }
+}

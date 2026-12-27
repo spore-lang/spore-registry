@@ -159,35 +159,35 @@ It cannot sign for, or write into, a public-scope registry.
 
 ## Restricted index writer
 
-[writer.py](writer.py) accepts only proposals from the trusted private runner,
-not HTTP requests or arbitrary Git checkouts. The runner verifies both signatures,
-repository ownership and source contents. The writer imports only the two branch
-histories into a fresh bare repository, checks the policy, parent, receipt and
-registered source, and rebuilds the proposed tree from the base plus **one new
-record**. The tree must match exactly. The receipt is not a substitute for the
-runner's signature checks.
+[The writer](private/writer.mjs) is a module for the trusted verifier, not an
+HTTP endpoint. It takes a verified release, not a patch, and renders one new
+file. GitHub's `createCommitOnBranch` can replace files, so it checks that the
+path is absent at the exact `expectedHeadOid` on `spore-lang/spore-registry:index`.
+It checks both tips, the returned parent, the new blob and all sibling object
+IDs along its path. A race, error or lost response requires fresh verification,
+not an unconditional second write.
 
-Set `SPORE_INDEX_WRITER` to an absolute path to a trusted launcher. From the
-runner's disposable bare registry it invokes
-`python3 /trusted/path/writer.py MAIN_SHA INDEX_BASE_SHA PROPOSAL_SHA` in the
-writer's isolated environment. Supply these only to the writer:
+[GitHub App grants](private/github.mjs) are limited to this repository. Only
+registry API reads use a read grant. The write grant is requested immediately
+before the mutation. Neither grant goes to source repositories or raw URLs.
 
-- `SPORE_INDEX_LOCK`: absolute path to an existing file shared by **all** writers
-  and the policy merge process. The writer takes a nonblocking exclusive Unix
-  `flock` from the remote tip check through confirmation. A private file per
-  container cannot coordinate policy changes. If merges cannot take the same
-  lock, pause and drain writers before changing policy, including revocations.
-- `SPORE_INDEX_ASKPASS`: absolute path to a trusted executable supplying a
-  short-lived installation token for the registry's dedicated GitHub App.
-  Only the HTTPS push uses this helper. Do not give the runner the token or
-  access to the helper. Use a trusted `PATH`, not one from a source project.
+### Changing policy
 
-The writer checks remote `main` and `index` before and after a normal
-fast-forward push to `refs/heads/index` alone. Git protects against a competing
-append but cannot atomically check a separate GitHub `main`. A failed check,
-busy lock, refused push or lost response is not confirmation. The runner must
-refresh both branches and reverify; an already indexed release needs no push.
-Never use this path to create the branch, withdraw a version or change policy.
+GitHub's compare-and-swap protects **only `index`**. A final read of `main`
+cannot undo a stale write. Before changing `publish.toml`, `publishers/` or
+`maintainers/` on an active registry:
+
+1. Advance `index` by one single-parent, same-tree `Pause publication` commit
+   without a `Policy:` line. Require the expected head. If a release wins the
+   race, keep it and retry the pause from the new tip. Confirm the pause before
+   allowing the policy merge. This invalidates outstanding writes.
+2. Keep the branch paused through review and merge. Never change policy first.
+3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
+   line for the reviewed policy. Each release carries this authorization forward.
+   Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
+
+Enforce this ordering with protected branches and a trusted merge process.
+The release writer cannot create the branch, pause, resume, or withdraw releases.
 
 ## Activation and hosting
 
@@ -204,12 +204,9 @@ commit SHA. Exit 0 only after confirming the remote write.
    against `main`. Keep that legacy catalog available for older clients; they
    cannot discover new releases or withdrawals on `index` and should upgrade.
 2. Protect `index` against deletion and non-fast-forward updates. Allow only a
-   dedicated writer to append. Keep review on `main`. Coordinate policy changes
-   with that writer: the local transaction cannot lock a remote `main`. Check
-   both remote tips again before a normal fast-forward push of `index` alone;
-   discard stale proposals and reverify. The [release writer](#restricted-index-writer)
-   cannot apply yanks. Provide a separate reviewed withdrawal operation under
-   the same writer identity and lock before activation.
+   dedicated writer to append. Keep review on `main`. Require the
+   [policy change procedure](#changing-policy) and a separately reviewed
+   one-way withdrawal operation before activation.
 3. Only after the runner and writer are ready, review a `main:publish.toml`
    containing `format = 1` and
    `registry = "https://github.com/spore-lang/spore-registry"`. This activates
