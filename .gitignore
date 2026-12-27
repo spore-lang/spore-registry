@@ -1,3 +1,8 @@
 /.agents/worktrees/
 /.artifacts/
+/.cloudflare/
+/node_modules/
+/.dev.vars*
+/.env
+/.env.*
 __pycache__/

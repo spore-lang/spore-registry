@@ -19,14 +19,12 @@ function fixture(publish) {
     sync: async () => {},
   };
   const env = {
-    SUBMISSIONS: { getByName(name) {
-      assert.equal(name, id);
-      return submission;
-    } },
     RUNNER: { async fetch(target, init) {
       const body = new TextDecoder().decode(init.body);
       if (target === `https://runner/authorize/${id}`) {
-        if (body === 'offline') throw new Error('runner offline');
+        if (body === 'offline') {
+          throw new Error('runner offline');
+        }
         return body === 'proof' ? ok() : reject();
       }
       assert.equal(target, `https://runner/publish/${id}`);
@@ -35,23 +33,29 @@ function fixture(publish) {
     } },
   };
   const submission = new Submission({ storage }, env);
+  const namespace = {
+    getByName(name) {
+      assert.equal(name, id);
+      return submission;
+    },
+  };
   return {
     storage, alarms,
-    async request(body) {
+    request: async body => {
       const req = new Request(url, body === undefined ? {} : {
         method: 'POST', body,
         headers: { 'Content-Length': String(body.length), 'Content-Type': 'application/pgp-signature' },
       });
-      const response = await worker.fetch(req, env);
+      const response = await worker.fetch(req, env, { exports: { Submission: namespace } });
       return [response.status, await response.json()];
     },
-    alarm: (retryCount = 0) => env.SUBMISSIONS.getByName(id).alarm({ retryCount }),
+    alarm: (retryCount = 0) => submission.alarm({ retryCount }),
   };
 }
 
-test('only an authorized, durably scheduled POST has a receipt', async () => {
+await test('only an authorized, durably scheduled POST has a receipt', async () => {
   const { alarms, request, storage } = fixture(ok);
-  for (const proof of ['', 'x'.repeat(16385), 'invalid']) {
+  for (const proof of ['', 'x'.repeat(16_385), 'invalid']) {
     assert.equal((await request(proof))[0], 422);
   }
   assert.deepEqual(await request('offline'), [503, { oid, status: 'unavailable' }]);
@@ -61,7 +65,7 @@ test('only an authorized, durably scheduled POST has a receipt', async () => {
   await assert.rejects(request('proof'), /storage unavailable/);
 });
 
-test('lost response and duplicate submission resume one job; retries stop at completion', async () => {
+await test('lost response and duplicate submission resume one job; retries stop at completion', async () => {
   let attempts = 0;
   const { alarms, request, alarm } = fixture(() => ++attempts === 1 ? new Response(null, { status: 503 }) : ok());
   await request('proof');
@@ -78,7 +82,7 @@ test('lost response and duplicate submission resume one job; retries stop at com
   assert.equal(alarms.length, 1);
 });
 
-test('a retry repairs a missing wake-up without rescheduling a running job', async () => {
+await test('a retry repairs a missing wake-up without rescheduling a running job', async () => {
   const { request, alarm, alarms } = fixture(async () => {
     alarms.length = 0;
     assert.equal((await request('proof'))[0], 202);
@@ -95,7 +99,7 @@ test('a retry repairs a missing wake-up without rescheduling a running job', asy
   assert.equal((await request())[0], 200);
 });
 
-test('an explicit retry can resume after outage, but not undo a rejection', async () => {
+await test('an explicit retry can resume after outage, but not undo a rejection', async () => {
   let online = false;
   const { request, alarms, alarm } = fixture(() => online ? reject() : new Response(null, { status: 503 }));
   await request('proof');

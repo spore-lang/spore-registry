@@ -10,30 +10,38 @@ function receipt(oid, status, message) {
 
 async function run(env, action, id, signature) {
   const response = await env.RUNNER.fetch(`https://runner/${action}/${id}`, {
-    method: 'POST', body: signature, signal: AbortSignal.timeout(action === 'authorize' ? 12000 : 60000),
+    method: 'POST', body: signature, signal: AbortSignal.timeout(action === 'authorize' ? 12_000 : 60_000),
   });
-  if (response.status === 204) return null;
+  if (response.status === 204) {
+    return null;
+  }
   if (response.status === 422) {
     const { message } = await response.json();
-    if (typeof message === 'string' && message) return message;
+    if (typeof message === 'string' && message) {
+      return message;
+    }
   }
   throw new Error('Publication runner unavailable');
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const match = route.exec(new URL(request.url).pathname);
-    if (!match) return new Response(null, { status: 404 });
+    if (!match) {
+      return new Response(null, { status: 404 });
+    }
     const [, id, oid] = match;
     if (request.method === 'POST') {
       const size = Number(request.headers.get('Content-Length'));
-      if (request.headers.get('Content-Type') !== 'application/pgp-signature' || !(size > 0 && size <= 16384)) {
+      if (request.headers.get('Content-Type') !== 'application/pgp-signature' || !(size > 0 && size <= 16_384)) {
         return receipt(oid, 'rejected', 'Expected a signature of 1 to 16384 bytes');
       }
       const signature = await request.arrayBuffer();
       try {
         const error = await run(env, 'authorize', id, signature);
-        if (error) return receipt(oid, 'rejected', error);
+        if (error) {
+          return receipt(oid, 'rejected', error);
+        }
       } catch {
         // Only before contacting the object do we know this attempt was not accepted.
         return receipt(oid, 'unavailable');
@@ -42,7 +50,7 @@ export default {
     } else if (request.method !== 'GET') {
       return new Response(null, { status: 405 });
     }
-    return env.SUBMISSIONS.getByName(id).fetch(request);
+    return ctx.exports.Submission.getByName(id).fetch(request);
   },
 };
 
@@ -76,14 +84,18 @@ export class Submission {
 
   async alarm({ retryCount }) {
     const job = await this.storage.get('receipt');
-    if (job?.status !== 'accepted') return;
+    if (job?.status !== 'accepted') {
+      return;
+    }
     let result;
     this.running = true;
     try {
       const message = await run(this.env, 'publish', job.id, job.signature);
       result = message ? { status: 'rejected', message } : { status: 'indexed' };
     } catch (error) {
-      if (retryCount < 3) throw error;
+      if (retryCount < 3) {
+        throw error;
+      }
       result = { status: 'failed' };
     } finally {
       this.running = false;

@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { createTestServer } from '@cloudflare/test-server';
+import config from './cloudflare.config.ts';
+
+await test('only the registry domain serves production and previews cannot bind the runner', () => {
+  const { worker } = config({ isPreview: false, mode: 'production' });
+  assert.deepEqual(worker.domains, ['registry.spore-lang.dev']);
+  assert.equal(worker.workersDev, false);
+  assert.equal(worker.previewUrls, false);
+  assert.throws(() => config({ isPreview: true, mode: 'production' }), /Previews/);
+});
+
+await test('the built Worker verifies a submission through the private service and alarm', async t => {
+  const oid = 'a'.repeat(40);
+  const id = `spore/tools/demo/v1.0.0/${oid}`;
+  const path = `/v1/publish/${id}`;
+  const runner = `export default {
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.method !== 'POST' || await request.text() !== 'proof') {
+        return Response.json({ message: 'bad proof' }, { status: 422 });
+      }
+      if (path === '/authorize/${id}') return new Response(null, { status: 204 });
+      if (path === '/publish/${id}') return Response.json({ message: 'tag moved' }, { status: 422 });
+      return new Response(null, { status: 404 });
+    },
+  };`;
+  const miniflareConfig = {
+    name: 'spore-registry-runner',
+    compatibilityDate: '2026-11-20',
+    manifest: {
+      mainModule: 'runner.js',
+      modules: { 'runner.js': { type: 'esm', contents: runner } },
+    },
+  };
+  const server = createTestServer({ workers: [{ projectDir: './' }, { miniflareConfig }] });
+  t.after(() => server.close());
+  await server.listen();
+  const send = body => server.fetch(path, {
+    method: 'POST', body, headers: { 'Content-Type': 'application/pgp-signature' },
+  });
+  assert.equal((await send('invalid')).status, 422);
+  assert.equal((await server.fetch(path)).status, 404);
+  const response = await send('proof');
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { oid, status: 'accepted' });
+  let result = await server.fetch(path);
+  for (let i = 0; i < 100 && result.status === 202; i++) {
+    await setTimeout(50);
+    result = await server.fetch(path);
+  }
+  assert.equal(result.status, 422);
+  assert.deepEqual(await result.json(), { oid, status: 'rejected', message: 'tag moved' });
+});

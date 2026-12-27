@@ -107,7 +107,7 @@ Do not publish the submission signature in Git or logs.
 
 [worker.mjs](worker.mjs) authorizes the POST with a private `RUNNER` binding.
 One SQLite-backed [Durable Object](https://developers.cloudflare.com/durable-objects/)
-(`SUBMISSIONS`, class `Submission`) per tag and OID saves the receipt and
+(`ctx.exports.Submission`) per tag and OID saves the receipt and
 schedules its alarm atomically before replying. GET never starts work. The
 JSON response contains `oid`, `status` and an optional `message`.
 
@@ -124,6 +124,35 @@ The alarm calls [runner.py](runner.py) to recheck current policy, both
 signatures and the exact source tag. Transient failures get up to three retries.
 If the writer succeeded but the reply was lost, replay finds the same immutable
 record instead of appending again. A conflicting pin or a yank is never replaced.
+
+## Public Worker
+
+[cloudflare.config.ts](cloudflare.config.ts) configures only the public edge.
+From a clean checkout with Node.js 24.11+ LTS and pnpm 12, run:
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run check
+```
+
+This lints and tests the Worker, runs `cf deploy --dry-run --no-provision`,
+then exercises the built Worker and its SQLite alarm with a local stand-in for
+`spore-registry-runner`. No account, keys or live services are needed. A dry run
+cannot verify DNS, TLS, branch protection or the real runner.
+
+Before deploying, verify the account and zone, provision the private service
+and writer, and enforce ingress rate limits. `RUNNER` binds to the Worker
+`spore-registry-runner` in the same account, not a public URL. Give that Worker
+no public routes, preview URLs or `workers.dev` hostname. Keep signing keys and
+Git credentials out of the public Worker. Do not log request bodies.
+
+Only an authorized operator should run `pnpm exec cf deploy` from a reviewed
+revision. The custom domain is `registry.spore-lang.dev`; `workers.dev` and
+version URLs are disabled. Preview builds are rejected so they cannot share the
+production runner. Before activation, check HTTPS: a GET for an unused valid tag
+and OID must return a JSON `404 unpublished`, not a routing error. An unsigned
+POST must fail without creating a receipt. Monitor runner errors and exhausted
+alarms. Rolling back Worker code does not roll back receipts or the Git catalog.
 
 ## Local verification
 
@@ -159,9 +188,10 @@ It cannot sign for, or write into, a public-scope registry.
 
 ## Activation and hosting
 
-The service is not provisioned here. Bind the Worker to a private, single-threaded
-WSGI process (`runner:application`) with disposable storage and a Git commit
-identity. Enforce ingress rate limits and isolate runner resources and timeouts.
+The private Worker must forward `/authorize/…` and `/publish/…` POSTs with the
+original signature bytes and `Content-Length` to a single-threaded WSGI process
+(`runner:application`). Preserve the status and response body. Use disposable
+storage and a Git commit identity. Limit CPU, memory and execution time.
 Never run source code or expose writer credentials to verification. Only the
 trusted `SPORE_INDEX_WRITER` executable may promote a proposal. It runs from the
 bare repository with three arguments: policy SHA, index base SHA and proposed
