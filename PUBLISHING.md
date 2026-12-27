@@ -159,81 +159,35 @@ It cannot sign for, or write into, a public-scope registry.
 
 ## Restricted index writer
 
-[writer.py](writer.py) accepts only proposals from the trusted private runner,
-not HTTP requests or arbitrary Git checkouts. The runner verifies both signatures,
-repository ownership and source contents. The writer imports only the two branch
-histories into a fresh bare repository, checks the policy, parent, receipt and
-registered source, and rebuilds the proposed tree from the base plus **one new
-record**. The tree must match exactly. The receipt is not a substitute for the
-runner's signature checks.
+[The writer](private/writer.mjs) is a module for the trusted verifier, not an
+HTTP endpoint. It takes a verified release, not a patch, and renders one new
+file. GitHub's `createCommitOnBranch` can replace files, so it checks that the
+path is absent at the exact `expectedHeadOid` on `spore-lang/spore-registry:index`.
+It checks both tips, the returned parent, the new blob and all sibling object
+IDs along its path. A race, error or lost response requires fresh verification,
+not an unconditional second write.
 
-Set `SPORE_INDEX_WRITER` to an absolute path to a trusted launcher. From the
-runner's disposable bare registry it calls `writer.promote(main, base, commit)`
-in a separate process. Supply these only to the writer:
+[GitHub App grants](private/github.mjs) are limited to this repository. Only
+registry API reads use a read grant. The write grant is requested immediately
+before the mutation. Neither grant goes to source repositories or raw URLs.
 
-- `SPORE_INDEX_LOCK`: absolute path to an existing file shared by **all** writers
-  and the policy merge process. The writer takes a nonblocking exclusive Unix
-  `flock` from the remote tip check through confirmation. A private file per
-  container cannot coordinate policy changes. If merges cannot take the same
-  lock, pause and drain writers before changing policy, including revocations.
-- `SPORE_INDEX_ASKPASS`: absolute path to a trusted executable supplying a
-  short-lived installation token for the registry's dedicated GitHub App.
-  Only the HTTPS push uses this helper. Never put credentials in the verifier's
-  environment. Use a trusted `PATH`, not one from a source project.
+### Changing policy
 
-The writer checks remote `main` and `index` before and after a normal
-fast-forward push to `refs/heads/index` alone. Git protects against a competing
-append but cannot atomically check a separate GitHub `main`. A failed check,
-busy lock, refused push or lost response is not confirmation. The runner must
-refresh both branches and reverify; an already indexed release needs no push.
-Never use this path to create the branch, withdraw a version or change policy.
+GitHub's compare-and-swap protects **only `index`**. A final read of `main`
+cannot undo a stale write. Before changing `publish.toml`, `publishers/` or
+`maintainers/` on an active registry:
 
-## Private runner
+1. Advance `index` by one single-parent, same-tree `Pause publication` commit
+   without a `Policy:` line. Require the expected head. If a release wins the
+   race, keep it and retry the pause from the new tip. Confirm the pause before
+   allowing the policy merge. This invalidates outstanding writes.
+2. Keep the branch paused through review and merge. Never change policy first.
+3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
+   line for the reviewed policy. Each release carries this authorization forward.
+   Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
 
-The same-account `RUNNER` service binding targets `spore-registry-runner`.
-[Its configuration](private/cloudflare.config.ts) has no public routes,
-`workers.dev`, previews or SSH. The single `Runner` Durable Object hosts a
-[Container](private/Dockerfile), not another receipt store. It admits one
-`/authorize` and one `/publish` at a time so a retry can authenticate during a
-write. Each POST runs `runner:application` in a separate single-threaded process
-with disposable Git and GPG directories. No HTTP server runs in the Container.
-The verifier reads blobs, never executes source, and accepts no command or URL.
-
-The [launcher](private/launch) passes a private pipe pair only to the checked
-push. The first input is exactly the declared number of signature bytes. Only
-[Git's password prompt](private/askpass) sends `?` before the final response.
-For `/publish` only, the private Worker then exchanges a short-lived RS256 JWT
-for a fresh installation token and answers once over stdin. Never log the pipe,
-request body, Git trace or GitHub response. `204` or `422` requires a clean
-process exit. A busy verifier, failed exchange, timeout or broken pipe yields
-`503`; the public receipt owner alone decides whether to retry.
-
-Build from a clean repository root with the [public Worker toolchain](https://github.com/spore-lang/spore-registry/pull/22)
-(Node.js 24.11+ LTS, pnpm 12) and a local Docker engine supporting `linux/amd64`.
-These checks do not deploy or need a private key. Run the last test only on an
-isolated engine: [Miniflare may grant FUSE privileges](https://developers.cloudflare.com/containers/guides/local-dev/#fuse-support).
-
-```sh
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm run check
-pnpm exec vp build private --config ./vite.config.ts --mode publish
-(cd private && ../node_modules/.bin/cf deploy --prebuilt --mode publish --dry-run --no-provision)
-node --test private/cloudflare.test.mjs
-```
-
-Only `--mode publish` enables verification. Provision `WRITER_KEY` **only** as a
-private Worker secret (base64 of the runtime PKCS#8 DER signing key, not the
-backup or its passphrase). Never expose it to builds, public Workers, containers
-or source repositories. The [exchange](private/github.mjs) pins App `6412615`,
-installation `197946702`, repository `1221324420` and `contents:write` with
-implicit metadata read. Verify the real grant before activation: it authorizes
-a repository, not a branch. Treat the image and the code handling its prompt as
-trusted together; Linux user IDs are not a sandbox for untrusted code here.
-
-The Container's `index.lock` is **local**. Before policy changes or rollouts,
-stop admissions, deploy the paused configuration (build without `--mode publish`)
-and confirm all previous writers have drained. Check both remote tips before
-resuming. A paused service returns `503`; GET still reads existing receipts.
+Enforce this ordering with protected branches and a trusted merge process.
+The release writer cannot create the branch, pause, resume, or withdraw releases.
 
 ## Activation and hosting
 
@@ -250,12 +204,9 @@ commit SHA. Exit 0 only after confirming the remote write.
    against `main`. Keep that legacy catalog available for older clients; they
    cannot discover new releases or withdrawals on `index` and should upgrade.
 2. Protect `index` against deletion and non-fast-forward updates. Allow only a
-   dedicated writer to append. Keep review on `main`. Coordinate policy changes
-   with that writer: the local transaction cannot lock a remote `main`. Check
-   both remote tips again before a normal fast-forward push of `index` alone;
-   discard stale proposals and reverify. The [release writer](#restricted-index-writer)
-   cannot apply yanks. Provide a separate reviewed withdrawal operation under
-   the same writer identity and lock before activation.
+   dedicated writer to append. Keep review on `main`. Require the
+   [policy change procedure](#changing-policy) and a separately reviewed
+   one-way withdrawal operation before activation.
 3. Only after the runner and writer are ready, review a `main:publish.toml`
    containing `format = 1` and
    `registry = "https://github.com/spore-lang/spore-registry"`. This activates

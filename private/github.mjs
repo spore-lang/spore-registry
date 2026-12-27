@@ -1,5 +1,7 @@
+import { api, registry } from './git.mjs';
+
 const repository = 1_221_324_420;
-const endpoint = 'https://api.github.com/app/installations/197946702/access_tokens';
+const endpoint = '/app/installations/197946702/access_tokens';
 
 function base64url(binary) {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -18,28 +20,17 @@ async function jwt(secret) {
   return `${message}.${base64url(String.fromCharCode(...new Uint8Array(signature)))}`;
 }
 
-export async function installationToken(secret) {
-  const response = await fetch(endpoint, {
-    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(5000),
-    headers: {
-      'User-Agent': 'spore-registry-writer',
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${await jwt(secret)}`,
-      'Content-Type': 'application/json',
-      'X-GitHub-Api-Version': '2026-03-10',
-    },
-    body: JSON.stringify({ repository_ids: [repository], permissions: { contents: 'write' } }),
+export async function installationToken(secret, access) {
+  const grant = await api(endpoint, {
+    status: 201, token: await jwt(secret),
+    body: { repository_ids: [repository], permissions: { contents: access } },
   });
-  if (response.status !== 201) {
-    throw new Error('Cannot authorize registry push');
-  }
-  const grant = await response.json();
   const { token, repositories } = grant;
   const { contents, metadata = 'read', ...extra } = grant.permissions;
   if (grant.repository_selection !== 'selected' || !Array.isArray(repositories) ||
       repositories.length !== 1 || repositories[0].id !== repository ||
-      repositories[0].full_name !== 'spore-lang/spore-registry' ||
-      contents !== 'write' || metadata !== 'read' || Object.keys(extra).length) {
+      repositories[0].full_name !== registry ||
+      contents !== access || metadata !== 'read' || Object.keys(extra).length) {
     throw new Error('Unexpected registry installation scope');
   }
   const lifetime = Date.parse(grant.expires_at) - Date.now();

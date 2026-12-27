@@ -24,7 +24,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -m unittest
-      - run: node --test worker.test.mjs private/worker.test.mjs
+      - run: node --test worker.test.mjs private/*.test.mjs
       - name: Check immutable versions and verify new sources
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

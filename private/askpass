@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-[ "$1" = "Password for 'https://x-access-token@github.com': " ] || exit 1
-printf '?' >&4
-IFS= read -r token <&3
-[ -n "$token" ] || exit 1
-printf '%s\n' "$token"
