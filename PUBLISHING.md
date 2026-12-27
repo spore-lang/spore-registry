@@ -28,13 +28,13 @@ have separate registrations and version histories.
 
 Check each OpenPGP primary fingerprint independently. Store the ASCII-armored
 **public** key in `maintainers/<FINGERPRINT>.asc` using 40 uppercase hex digits.
-CI checks the registration and imports each referenced file in isolation, even
+CI checks the registration and parses each public key in isolation, even
 before activation. It must contain just the named primary key, with signing
 capability on the primary or a subkey. A listed key authorizes new versions
 of this subject only. Review additions, removals, transfers and withdrawals
-by PR. Removing a key or changing the rule
-invalidates unprocessed requests under the old rule, not existing pins. Pause
-remote writes during emergency revocation. Never grant source maintainers index
+by PR. Removing a key or changing the rule invalidates unprocessed requests
+under the old rule, not existing pins. [Pause writes](#changing-policy) before
+changing any active rule or key. Never grant source maintainers index
 write access or put private material here.
 
 ## Request a release
@@ -69,7 +69,8 @@ Keep the commit reachable. Do not move a tag or retarget a version.
 The tag is `spore/packages/math/v1.2.3` or `spore/tools/calc/v1.2.3`, without
 `refs/tags/` in the signed header. It is an annotated Git tag pointing directly
 at a commit. Sign the Git tag header (including its exact name and target),
-blank line and these UTF-8 lines, each terminated by LF, using OpenPGP:
+blank line and these UTF-8 lines, each terminated by LF. Use OpenPGP binary
+document signatures for both the tag and the separate POST:
 
 ```text
 spore-publish-v1
@@ -120,7 +121,7 @@ JSON response contains `oid`, `status` and an optional `message`.
 | 503 | `unavailable` | Authorization service unavailable. This POST was not accepted. |
 | 503 | `failed` | Verification retries exhausted. Check Git; a fresh authorized POST can retry. |
 
-The alarm calls [runner.py](runner.py) to recheck current policy, both
+The alarm calls the [private Worker](private/worker.mjs) to recheck current policy, both
 signatures and the exact source tag. Transient failures get up to three retries.
 If the writer succeeded but the reply was lost, replay finds the same immutable
 record instead of appending again. A conflicting pin or a yank is never replaced.
@@ -156,14 +157,14 @@ alarms. Rolling back Worker code does not roll back receipts or the Git catalog.
 
 ## Local verification
 
-Run [publish.py](publish.py) with Python 3.11+, Git and GnuPG. Give it a fresh
-**bare** registry with local `main` and `index` refs, a commit identity and no
-write credentials. This command verifies the tag, not the HTTP submission.
-It never pushes. Public mode reads GitHub over HTTPS.
+Use [publish.mjs](publish.mjs) with the [review dependencies](README.md#publish-a-release).
+Give it a disposable **bare** registry with local `main` and `index` refs and a
+repository-local commit identity. This checks the tag, not the HTTP submission.
+It never pushes. Public mode reads GitHub anonymously over HTTPS.
 
 ```sh
-python3 publish.py registry.git tools/calc 1.2.3 "$oid"          # verify only
-python3 publish.py registry.git tools/calc 1.2.3 "$oid" --apply  # append locally
+node publish.mjs registry.git tools/calc 1.2.3 "$oid"          # verify only
+node publish.mjs registry.git tools/calc 1.2.3 "$oid" --apply  # append locally
 ```
 
 Each new record gets one commit recording the policy revision, tag object
@@ -179,44 +180,106 @@ exit 3). For a package called `math` at version `1.2.3`:
 
 ```sh
 oid=$(git -C /path/to/math rev-parse refs/tags/spore/packages/math/v1.2.3)
-python3 publish.py registry.git packages/math 1.2.3 "$oid" --local-source /path/to/math --apply
+node publish.mjs registry.git packages/math 1.2.3 "$oid" --local-source /path/to/math --apply
 ```
 
 Fast-forward the checkout and check `spore publish --status`. Local mode
 uses the supplied repository instead of GitHub identity and transport checks.
 It cannot sign for, or write into, a public-scope registry.
 
+## Restricted index writer
+
+[The writer](private/writer.mjs) is a module for the trusted verifier, not an
+HTTP endpoint. It takes a verified release, not a patch, and renders one new
+file. GitHub's `createCommitOnBranch` can replace files, so it checks that the
+path is absent at the exact `expectedHeadOid` on `spore-lang/spore-registry:index`.
+It checks both tips, the returned parent, the new blob and all sibling object
+IDs along its path. A race, error or lost response requires fresh verification,
+not an unconditional second write.
+
+[GitHub App grants](private/github.mjs) are limited to this repository. Only
+registry API reads use a read grant. The write grant is requested immediately
+before the mutation. Neither grant goes to source repositories or raw URLs.
+
+### Changing policy
+
+GitHub's compare-and-swap protects **only `index`**. A final read of `main`
+cannot undo a stale write. Before changing `publish.toml`, `publishers/` or
+`maintainers/` on an active registry:
+
+1. Advance `index` by one single-parent, same-tree `Pause publication` commit
+   without a `Policy:` line. Require the expected head. If a release wins the
+   race, keep it and retry the pause from the new tip. Confirm the pause before
+   allowing the policy merge. This invalidates outstanding writes.
+2. Keep the branch paused through review and merge. Never change policy first.
+3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
+   line for the reviewed policy. Each release carries this authorization forward.
+   Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
+
+Enforce this ordering with protected branches and a trusted merge process.
+The release writer cannot create the branch, pause, resume, or withdraw releases.
+
 ## Activation and hosting
 
-The service is not provisioned here. Bind the Worker to a private, single-threaded
-WSGI process (`runner:application`) with disposable storage and a Git commit
-identity. Enforce ingress rate limits and isolate runner resources and timeouts.
-Never run source code or expose writer credentials to verification. Only the
-trusted `SPORE_INDEX_WRITER` executable may promote a proposal. It runs from the
-bare repository with three arguments: policy SHA, index base SHA and proposed
-commit SHA. Exit 0 only after confirming the remote write.
+The public `RUNNER` service binding calls `spore-registry-runner` directly.
+[Its config](private/cloudflare.config.ts) has no routes, previews, custom
+domains or `workers.dev`. The default build is paused and needs no secrets.
+Only `publish` mode declares `WRITER_KEY`: the dedicated GitHub App's PKCS#8
+DER private key as base64, supplied as a private runtime secret. Never give it
+to CI, public code, a build or a preview. Never log proofs or credentials.
+
+With the public Worker's Vite+ toolchain installed at the repository root,
+check both builds without deploying or provisioning anything:
+
+```sh
+pnpm --dir private install --frozen-lockfile --ignore-scripts
+pnpm run check
+pnpm exec vp build private --config ./vite.config.ts
+(cd private && ../node_modules/.bin/cf deploy --prebuilt --dry-run --no-provision)
+pnpm exec vp build private --config ./vite.config.ts --mode publish
+(cd private && ../node_modules/.bin/cf deploy --prebuilt --mode publish --dry-run --no-provision)
+node --test private/cloudflare.integration.mjs
+```
+
+Both private actions verify the detached proof and check the `index` checkpoint.
+A pause prevents new acceptance and writes; an already accepted receipt can
+exhaust its retries during a pause. Only `publish` reads the exact signed tag
+and pinned sources. Missing signature bytes, truncated trees, rate limits and
+uncertain writes are retryable, not invalid signatures. A verified conflicting
+or withdrawn version is rejected. The service never executes published code.
+
+Enforce ingress limits before enabling writes. The private limiter bounds
+well-formed requests before acquiring credentials (12 per minute **per action
+and location**, approximate). Reserve its namespace in the account first.
+This is not a global quota: anonymous source REST requests share GitHub's IP
+budget. The Worker respects retry hints within an isolate. Monitor 403/429 and
+failed receipts. The service bounds API responses to 2 MiB, each snapshot to
+8 MiB of selected blobs, 128 directory listings and 16,384 entries, and a
+source to 128 files. Check the limits and request latency against real traffic
+before activation. These are hosting limits, not new index fields.
 
 1. Ship a client supporting both the switch and POST. Seed `index` with the approved
-   format-1 catalog, including yanks and no pending proposals. Verify the pins
+   format-1 catalog, including yanks, then append the same-tree pause. Verify the pins
    against `main`. Keep that legacy catalog available for older clients; they
    cannot discover new releases or withdrawals on `index` and should upgrade.
 2. Protect `index` against deletion and non-fast-forward updates. Allow only a
-   dedicated writer to append. Keep review on `main`. Coordinate policy changes
-   with that writer: the local transaction cannot lock a remote `main`. Check
-   both remote tips again before a normal fast-forward push of `index` alone;
-   discard stale proposals and reverify. Apply reviewed one-way yanks through
-   the same protected writer. This repository does not provision that writer.
-3. Only after the runner and writer are ready, review a `main:publish.toml`
+   dedicated writer to append. Keep review on `main`. Require the
+   [policy change procedure](#changing-policy) and a separately reviewed
+   one-way withdrawal operation before activation.
+3. Only after the Workers and writer are ready, review a `main:publish.toml`
    containing `format = 1` and
    `registry = "https://github.com/spore-lang/spore-registry"`. This activates
    both public reads from `index` and signed requests. Do not change the catalog
    in the activation PR.
 
 For transitions, stop writes and fetch the registry branches before running
-`python3 index.py --base origin/main` on the committed proposal. CI uses the
-base repository's `refs/remotes/origin/index`. It requires identical Git trees
-for `config.toml`, `packages/` and `tools/` at activation, backfill and marker
-removal. It cannot verify branch protection or stop a concurrent writer.
+`node index.mjs --base origin/main` on the committed proposal. CI checks the
+base repository's `refs/remotes/origin/index` for a single-parent, same-tree
+`Pause publication` commit on active policy changes and transitions. It requires
+identical Git trees for `config.toml`, `packages/` and `tools/` at activation,
+backfill and marker removal. A PR check alone cannot keep a branch paused after
+it runs. Require a trusted gate to hold that pause through merge and main CI;
+only then resume on the reviewed policy.
 
 To roll back, keep writes paused. Copy the **entire** catalog from `index` back
 to `main` through review, including versions published and then withdrawn after

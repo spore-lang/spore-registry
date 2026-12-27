@@ -137,28 +137,35 @@ a signed tag and explicitly submits it for verification. The registry never
 scans for tags. Check `spore publish --status` if the response is lost.
 Only an active record in the Git index confirms publication.
 
-This protocol is not enabled by installing the verifier. Test locally with
-`python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`)
-and `node --test worker.test.mjs` (Node.js 22+).
-
-Until activation, submit each version by pull request. From the index root:
+Installing the verifier does not activate publication. Review and publication
+share the same TOML 1.1, SemVer, manifest, dependency and checksum rules. Use
+UTF-8 without a BOM for TOML. From the index root with Git, Node.js 24.11+ LTS
+and pnpm 12:
 
 ```sh
-python3 index.py --add https://github.com/OWNER/REPO FULL_COMMIT_ID
-python3 index.py --base origin/main
-python3 -m unittest
+pnpm --dir private install --frozen-lockfile --ignore-scripts
+node --test worker.test.mjs private/*.test.mjs
+```
+
+Until activation, submit each version by pull request:
+
+```sh
+node index.mjs --add https://github.com/OWNER/REPO FULL_COMMIT_ID
+# Review and commit the new file, then check the committed proposal.
+node index.mjs --base origin/main
 ```
 
 For a tool, append `--tool .` or a subdirectory such as `--tool examples/semver`
 to `--add`. See the [SemVer tool record](tools/semver/0.0.1-alpha.1.toml).
 `--add` creates one record without overwriting a version. Submit that file by PR.
 CI checks new records against the pinned sources and compares existing records
-with the base commit. `python3 index.py` without arguments rechecks every source
-in the working catalog before activation and in `origin/index` afterwards. Fetch
+with the base commit. `node index.mjs` without arguments rechecks every source
+in the committed catalog before activation and in `origin/index` afterwards. Fetch
 the registry branches first. See [activation and rollback](PUBLISHING.md#activation-and-hosting).
 This verifies metadata, not compilation, proof validity or provider compatibility;
 test the actual package with the consuming application before submission.
 
-Never remove or replace an existing release. To withdraw a release from new
-resolutions, submit a PR setting only the top-level `yanked = true` before any
-TOML tables. To fix a release, publish a new version.
+Never remove or replace an existing release. A withdrawal sets only the
+top-level `yanked = true` before any TOML tables. Submit it by PR before
+activation; after activation use the reviewed withdrawal process on `index`.
+To fix a release, publish a new version.

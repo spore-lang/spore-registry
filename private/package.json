@@ -1,0 +1,9 @@
+{
+  "name": "spore-registry-verifier",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "openpgp": "6.3.3",
+    "smol-toml": "1.9.1"
+  }
+}
