@@ -35,20 +35,22 @@ await test('the built Worker verifies a submission through the private service a
       modules: { 'runner.js': { type: 'esm', contents: runner } },
     },
   };
-  const server = createTestServer({ workers: [{ projectDir: './' }, { miniflareConfig }] });
+  const server = createTestServer({ remoteBindings: false, workers: [{ projectDir: './' }, { miniflareConfig }] });
   t.after(() => server.close());
   await server.listen();
   const send = body => server.fetch(path, {
     method: 'POST', body, headers: { 'Content-Type': 'application/pgp-signature' },
   });
+  assert.equal((await server.fetch(`${path}?source=other`, { method: 'POST' })).status, 404);
+  assert.equal((await server.fetch(path, { method: 'DELETE' })).status, 405);
   assert.equal((await send('invalid')).status, 422);
   assert.equal((await server.fetch(path)).status, 404);
   const response = await send('proof');
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { oid, status: 'accepted' });
   let result = await server.fetch(path);
-  for (let i = 0; i < 100 && result.status === 202; i++) {
-    await setTimeout(50);
+  for (let i = 0; i < 10 && result.status === 202; i++) {
+    await setTimeout(500);
     result = await server.fetch(path);
   }
   assert.equal(result.status, 422);

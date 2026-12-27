@@ -13,6 +13,7 @@ export default defineConfig(({ isPreview }) => {
       workersDev: false,
       previewUrls: false,
       env: {
+        INGRESS: bindings.rateLimit({ namespace: '1221324420', simple: { limit: 20, period: 10 } }),
         RUNNER: bindings.worker({ worker: 'spore-registry-runner' }),
       },
       exports: {

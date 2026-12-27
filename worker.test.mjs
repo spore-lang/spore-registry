@@ -8,7 +8,7 @@ const url = `https://registry.example/v1/publish/${id}`;
 const ok = () => new Response(null, { status: 204 });
 const reject = () => Response.json({ message: 'tag moved' }, { status: 422 });
 
-function fixture(publish) {
+function fixture(publish, limit = () => ({ success: true })) {
   const data = new Map();
   const alarms = [];
   const storage = {
@@ -19,6 +19,7 @@ function fixture(publish) {
     sync: async () => {},
   };
   const env = {
+    INGRESS: { limit },
     RUNNER: { async fetch(target, init) {
       const body = new TextDecoder().decode(init.body);
       if (target === `https://runner/authorize/${id}`) {
@@ -41,10 +42,11 @@ function fixture(publish) {
   };
   return {
     storage, alarms,
-    request: async body => {
-      const req = new Request(url, body === undefined ? {} : {
+    request: async (body, ip = '192.0.2.1', target = url) => {
+      const headers = { 'CF-Connecting-IP': ip };
+      const req = new Request(target, body === undefined ? { headers } : {
         method: 'POST', body,
-        headers: { 'Content-Length': String(body.length), 'Content-Type': 'application/pgp-signature' },
+        headers: { ...headers, 'Content-Length': String(body.length), 'Content-Type': 'application/pgp-signature' },
       });
       const response = await worker.fetch(req, env, { exports: { Submission: namespace } });
       return [response.status, await response.json()];
@@ -63,6 +65,23 @@ await test('only an authorized, durably scheduled POST has a receipt', async () 
   assert.deepEqual(alarms, []);
   storage.sync = async () => { throw new Error('storage unavailable'); };
   await assert.rejects(request('proof'), /storage unavailable/);
+});
+
+await test('throttling applies across tags without denying queries for an accepted request', async () => {
+  const buckets = new Set();
+  const { request, alarms } = fixture(ok, ({ key }) => {
+    const success = !buckets.has(key);
+    buckets.add(key);
+    return { success };
+  });
+  assert.equal((await request('proof'))[0], 202);
+  assert.equal((await request('proof'))[0], 503);
+  assert.equal((await request())[0], 202);
+  const [code, reply] = await request(undefined, '192.0.2.1', url.replace('math', 'other'));
+  assert.equal(code, 503);
+  assert.equal(reply.status, 'unavailable');
+  assert.equal((await request('proof', '192.0.2.2'))[0], 202);
+  assert.equal(alarms.length, 1);
 });
 
 await test('lost response and duplicate submission resume one job; retries stop at completion', async () => {

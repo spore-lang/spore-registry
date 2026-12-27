@@ -26,17 +26,29 @@ async function run(env, action, id, signature) {
 
 export default {
   async fetch(request, env, ctx) {
-    const match = route.exec(new URL(request.url).pathname);
-    if (!match) {
+    const { pathname, search } = new URL(request.url);
+    const match = route.exec(pathname);
+    if (!match || search) {
       return new Response(null, { status: 404 });
     }
+    if (request.method !== 'POST' && request.method !== 'GET') {
+      return new Response(null, { status: 405 });
+    }
     const [, id, oid] = match;
+    // Polling must not spend submission capacity. Changing the tag must not reset it.
+    const key = `${request.method}:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
+    if (!(await env.INGRESS.limit({ key })).success) {
+      return receipt(oid, 'unavailable', 'Too many requests; retry later');
+    }
     if (request.method === 'POST') {
       const size = Number(request.headers.get('Content-Length'));
       if (request.headers.get('Content-Type') !== 'application/pgp-signature' || !(size > 0 && size <= 16_384)) {
         return receipt(oid, 'rejected', 'Expected a signature of 1 to 16384 bytes');
       }
       const signature = await request.arrayBuffer();
+      if (signature.byteLength !== size) {
+        return receipt(oid, 'rejected', 'Invalid signature size');
+      }
       try {
         const error = await run(env, 'authorize', id, signature);
         if (error) {
@@ -47,8 +59,6 @@ export default {
         return receipt(oid, 'unavailable');
       }
       request = new Request(request.url, { method: 'POST', body: signature });
-    } else if (request.method !== 'GET') {
-      return new Response(null, { status: 405 });
     }
     return ctx.exports.Submission.getByName(id).fetch(request);
   },

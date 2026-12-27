@@ -1,7 +1,7 @@
 # Signed publication v1
 
-This protocol is opt-in and not active on the public registry. A signed Git tag
-identifies the release. A separately signed POST asks the registry to verify
+This protocol is opt-in. Check `main` for [the activation marker](#activation-and-hosting).
+A signed Git tag identifies the release. A separately signed POST asks the registry to verify
 it. Only the protected Git index publishes it. There is no tag discovery.
 
 ## Register once
@@ -51,12 +51,14 @@ spore publish --status --json
 
 Pass the project directory for a tool, e.g. `spore publish apps/calc`.
 After acceptance the CLI waits up to 30 seconds for verification. Check
-`--status` in the same checkout at the same commit. It looks for the exact
-active pin first, then uses the local annotated tag to query the receipt.
+`--status` at the same commit. It looks for the exact active pin first, then
+uses the annotated tag to query the receipt. From CLI `0.0.1-alpha.4`, a
+shallow checkout can recover the original tag from the registered repository.
+A retry verifies its target, signed contents and signer before resubmitting.
 
 - `published` (exit 0) confirms the pin. A `preview` also exits 0 but submits nothing.
 - `accepted` (exit 3) is a durable receipt, not a release. `unpublished` (exit 3)
-  means no matching pin and no receipt found or no local tag to query.
+  means no matching pin and no receipt found or no tag to query.
 - A failed connection, explicit refusal or uncertain result exits 1. After a
   timeout or interrupted reply (`unknown`), check status before retrying.
   Repeating `spore publish` reuses the same tag and signs a new POST. On
@@ -118,7 +120,7 @@ JSON response contains `oid`, `status` and an optional `message`.
 | 200 | `indexed` | Re-read Git and check the exact active pin before reporting success. |
 | 404 | `unpublished` | GET found no receipt. |
 | 422 | `rejected` | Invalid submission or failed verification. An unauthorized POST cannot create or replace a receipt. |
-| 503 | `unavailable` | Authorization service unavailable. This POST was not accepted. |
+| 503 | `unavailable` | Throttled or authorization unavailable. This POST was not accepted. A failed GET says nothing about an earlier POST. |
 | 503 | `failed` | Verification retries exhausted. Check Git; a fresh authorized POST can retry. |
 
 The alarm calls the [private Worker](private/worker.mjs) to recheck current policy, both
@@ -141,8 +143,14 @@ then exercises the built Worker and its SQLite alarm with a local stand-in for
 `spore-registry-runner`. No account, keys or live services are needed. A dry run
 cannot verify DNS, TLS, branch protection or the real runner.
 
-Before deploying, verify the account and zone, provision the private service
-and writer, and enforce ingress rate limits. `RUNNER` binds to the Worker
+Reserve the two distinct rate-limit namespaces before deploying. The public
+`INGRESS` binding limits anonymous traffic before verification or receipt
+lookup (20 requests per 10 seconds per client IP, method and location,
+approximate). Polls do not use the POST allowance. Clients behind a shared
+address share this limit; it is not an identity or a global quota.
+
+Verify the account and zone and provision the private service and writer.
+`RUNNER` binds to the Worker
 `spore-registry-runner` in the same account, not a public URL. Give that Worker
 no public routes, preview URLs or `workers.dev` hostname. Keep signing keys and
 Git credentials out of the public Worker. Do not log request bodies.
@@ -258,19 +266,27 @@ failed receipts. The service bounds API responses to 2 MiB, each snapshot to
 source to 128 files. Check the limits and request latency against real traffic
 before activation. These are hosting limits, not new index fields.
 
-1. Ship a client supporting both the switch and POST. Seed `index` with the approved
-   format-1 catalog, including yanks, then append the same-tree pause. Verify the pins
-   against `main`. Keep that legacy catalog available for older clients; they
-   cannot discover new releases or withdrawals on `index` and should upgrade.
-2. Protect `index` against deletion and non-fast-forward updates. Allow only a
-   dedicated writer to append. Keep review on `main`. Require the
-   [policy change procedure](#changing-policy) and a separately reviewed
-   one-way withdrawal operation before activation.
-3. Only after the Workers and writer are ready, review a `main:publish.toml`
-   containing `format = 1` and
-   `registry = "https://github.com/spore-lang/spore-registry"`. This activates
-   both public reads from `index` and signed requests. Do not change the catalog
-   in the activation PR.
+1. Verify that a released client supports the branch switch and POST. Protect
+   `index` against deletion and non-fast-forward updates **before** seeding it.
+   Restrict updates to the writer and the reviewed maintenance path for pauses,
+   checkpoints and one-way withdrawals. Protect `main` from direct writes by
+   the App. Require [the policy gate](#changing-policy) on `main`.
+2. Seed `index` with the approved format-1 catalog, including yanks. Append
+   the same-tree pause and verify `config.toml`, `packages/` and `tools/`
+   against `main`. Deploy the reviewed builds with writes paused. Check the
+   domain and service binding before enabling the private `publish` build.
+3. Review the public key, registrations and `publish.toml` together on `main`.
+   The marker contains `format = 1` and
+   `registry = "https://github.com/spore-lang/spore-registry"`. Do not change
+   the catalog in this PR. The marker switches reads to `index`; writes still
+   require the resume checkpoint after main CI passes.
+4. Publish dependencies before tools. For the Alpha migration, publish
+   `basic-cli` `0.0.1-alpha.2` (historical locks), then `0.0.1-alpha.3`, then
+   `semver`, `sprout` and `utf8check` `0.0.1-alpha.2` from their original
+   commits. Check each `--status` and the exact pin before continuing. Verify
+   [installation and upgrades](README.md#find-and-use-a-package) with a cold
+   cache. Older clients that read only `main` must upgrade to see new releases
+   and withdrawals.
 
 For transitions, stop writes and fetch the registry branches before running
 `node index.mjs --base origin/main` on the committed proposal. CI checks the
