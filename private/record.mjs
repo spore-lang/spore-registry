@@ -1,4 +1,4 @@
-import { requireValid } from './validation.mjs';
+import { requireValid, table, toml } from './validation.mjs';
 import { requirement, version } from './versions.mjs';
 
 export const namePattern = /^[a-z][a-z0-9_-]*$/;
@@ -16,21 +16,44 @@ export function render({ version: release, git, rev, sha256, directory, yanked, 
   return lines.join('\n') + '\n';
 }
 
-export function releasePath(subject, pin) {
+export function subjectParts(subject) {
   const [kind, name, ...rest] = subject.split('/');
-  requireValid(!rest.length && (kind === 'packages' || kind === 'tools') && name && namePattern.test(name),
-    'invalid subject');
-  version(pin.version);
+  requireValid(!rest.length && (kind === 'packages' || kind === 'tools') && name && namePattern.test(name), 'invalid subject');
+  return [kind, name];
+}
+
+export function repository(url, rev) {
   const prefix = 'https://github.com/';
-  requireValid(typeof pin.git === 'string' && pin.git.startsWith(prefix) && repositoryPattern.test(pin.git.slice(prefix.length)) &&
-    typeof pin.rev === 'string' && /^[a-f0-9]{40}$/.test(pin.rev) && typeof pin.sha256 === 'string' &&
-    /^[a-f0-9]{64}$/.test(pin.sha256) && !Object.hasOwn(pin, 'yanked'), 'invalid release identity');
-  requireValid(kind === 'tools' ? typeof pin.directory === 'string' && directoryPattern.test(pin.directory)
-    : pin.directory === undefined, 'invalid release directory');
-  requireValid(pin.dependencies && typeof pin.dependencies === 'object' && !Array.isArray(pin.dependencies), 'invalid dependencies');
-  for (const [dep, req] of Object.entries(pin.dependencies)) {
+  requireValid(typeof url === 'string' && url.startsWith(prefix) && repositoryPattern.test(url.slice(prefix.length)) &&
+    typeof rev === 'string' && /^[a-f0-9]{40}$/.test(rev), 'invalid GitHub pin');
+  return url.slice(prefix.length);
+}
+
+export function dependencies(name, deps) {
+  requireValid(table(deps), 'invalid dependencies');
+  for (const [dep, req] of Object.entries(deps)) {
     requireValid(namePattern.test(dep) && dep !== name, 'invalid dependency');
     requirement(req);
   }
+}
+
+export function releasePath(subject, pin) {
+  const [kind, name] = subjectParts(subject);
+  version(pin.version);
+  repository(pin.git, pin.rev);
+  requireValid(typeof pin.sha256 === 'string' && /^[a-f0-9]{64}$/.test(pin.sha256) &&
+    Object.keys(pin).every(k => ['version', 'git', 'rev', 'sha256', 'directory', 'dependencies'].includes(k)),
+    'invalid release identity');
+  requireValid(kind === 'tools' ? typeof pin.directory === 'string' && directoryPattern.test(pin.directory)
+    : pin.directory === undefined, 'invalid release directory');
+  dependencies(name, pin.dependencies ?? {});
   return `${subject}/${pin.version}.toml`;
+}
+
+export function parseRecord(path, bytes) {
+  const entry = toml(bytes);
+  const { yanked = false, ...pin } = entry;
+  requireValid(typeof yanked === 'boolean' && releasePath(path.slice(0, path.lastIndexOf('/')), pin) === path,
+    'invalid release path or yank');
+  return entry;
 }

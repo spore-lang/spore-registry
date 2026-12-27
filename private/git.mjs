@@ -1,3 +1,4 @@
+import { directoryPattern, parseRecord } from './record.mjs';
 import { available, objectId, requireValid } from './validation.mjs';
 
 export const registry = 'spore-lang/spore-registry';
@@ -100,10 +101,42 @@ export class Snapshot {
     return entries.get(path.slice(slash + 1));
   }
 
+  async sources(rule) {
+    const names = ['spore.toml'];
+    if (rule.type === 'application') {
+      requireValid(typeof rule.directory === 'string' && directoryPattern.test(rule.directory), 'invalid tool directory');
+      names.push('spore.lock');
+    }
+    const root = rule.directory ? `${rule.directory}/` : '';
+    for (const name of (await this.directory(root + 'src')).keys()) {
+      if (!name.endsWith('.sp')) { continue; }
+      requireValid(/^[A-Za-z_][A-Za-z0-9_]*\.sp$/.test(name), 'invalid module');
+      names.push('src/' + name);
+    }
+    available(names.length <= 128);
+    const files = new Map();
+    for (const name of names) { files.set(name, await this.file(root + name, { source: true })); }
+    return files;
+  }
+
+  async record(path) {
+    if (!await this.entry(path)) { return undefined; }
+    return parseRecord(path, await this.file(path));
+  }
+
+  async hasPackage(name) {
+    const entries = await this.directory('packages/' + name);
+    return [...entries.values()].some(item => item.path.endsWith('.toml') && item.mode === '100644');
+  }
+
   async file(path, { source = false } = {}) {
     const item = await this.entry(path);
     requireValid(item?.type === 'blob' && (item.mode === '100644' || (source && item.mode === '100755')),
       'missing or irregular file');
+    return this.blob(path, item);
+  }
+
+  async blob(path, item) {
     available(Number.isSafeInteger(item.size) && item.size >= 0 && item.size <= this.remaining);
     this.remaining -= item.size;
     const bytes = await request(`https://raw.githubusercontent.com/${this.repo}/${this.commit}/${path}`, { limit: item.size });
