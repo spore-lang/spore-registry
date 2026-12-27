@@ -157,6 +157,38 @@ Fast-forward the checkout and check `spore publish --status`. Local mode
 uses the supplied repository instead of GitHub identity and transport checks.
 It cannot sign for, or write into, a public-scope registry.
 
+## Restricted index writer
+
+[The writer](private/writer.mjs) is a module for the trusted verifier, not an
+HTTP endpoint. It takes a verified release, not a patch, and renders one new
+file. GitHub's `createCommitOnBranch` can replace files, so it checks that the
+path is absent at the exact `expectedHeadOid` on `spore-lang/spore-registry:index`.
+It checks both tips, the returned parent, the new blob and all sibling object
+IDs along its path. A race, error or lost response requires fresh verification,
+not an unconditional second write.
+
+[GitHub App grants](private/github.mjs) are limited to this repository. Only
+registry API reads use a read grant. The write grant is requested immediately
+before the mutation. Neither grant goes to source repositories or raw URLs.
+
+### Changing policy
+
+GitHub's compare-and-swap protects **only `index`**. A final read of `main`
+cannot undo a stale write. Before changing `publish.toml`, `publishers/` or
+`maintainers/` on an active registry:
+
+1. Advance `index` by one single-parent, same-tree `Pause publication` commit
+   without a `Policy:` line. Require the expected head. If a release wins the
+   race, keep it and retry the pause from the new tip. Confirm the pause before
+   allowing the policy merge. This invalidates outstanding writes.
+2. Keep the branch paused through review and merge. Never change policy first.
+3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
+   line for the reviewed policy. Each release carries this authorization forward.
+   Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
+
+Enforce this ordering with protected branches and a trusted merge process.
+The release writer cannot create the branch, pause, resume, or withdraw releases.
+
 ## Activation and hosting
 
 The service is not provisioned here. Bind the Worker to a private, single-threaded
@@ -172,11 +204,9 @@ commit SHA. Exit 0 only after confirming the remote write.
    against `main`. Keep that legacy catalog available for older clients; they
    cannot discover new releases or withdrawals on `index` and should upgrade.
 2. Protect `index` against deletion and non-fast-forward updates. Allow only a
-   dedicated writer to append. Keep review on `main`. Coordinate policy changes
-   with that writer: the local transaction cannot lock a remote `main`. Check
-   both remote tips again before a normal fast-forward push of `index` alone;
-   discard stale proposals and reverify. Apply reviewed one-way yanks through
-   the same protected writer. This repository does not provision that writer.
+   dedicated writer to append. Keep review on `main`. Require the
+   [policy change procedure](#changing-policy) and a separately reviewed
+   one-way withdrawal operation before activation.
 3. Only after the runner and writer are ready, review a `main:publish.toml`
    containing `format = 1` and
    `registry = "https://github.com/spore-lang/spore-registry"`. This activates

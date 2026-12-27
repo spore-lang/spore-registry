@@ -139,7 +139,7 @@ Only an active record in the Git index confirms publication.
 
 This protocol is not enabled by installing the verifier. Test locally with
 `python3 -m unittest` (Python 3.11+, Git, GnuPG with `gpg` and `gpgconf`)
-and `node --test worker.test.mjs` (Node.js 22+).
+and `node --test worker.test.mjs private/*.test.mjs` (Node.js 22+).
 
 Until activation, submit each version by pull request. From the index root:
 
