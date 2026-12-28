@@ -1,0 +1,16 @@
+{
+  "name": "spore-registry",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "vp lint && node --test worker.test.mjs && cf deploy --dry-run --no-provision && node --test cloudflare.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "0.4.0",
+    "@cloudflare/test-server": "0.3.2",
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0"
+  }
+}
