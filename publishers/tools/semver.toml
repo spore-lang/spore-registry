@@ -1,0 +1,8 @@
+repository = "spore-lang/spore"
+repository-id = 1196176463
+owner-id = 272224556
+type = "application"
+directory = "examples/semver"
+
+[publish]
+keys = ["C2207EBBB236CB65C6BDD25457ED45DFC6B93D7B"]

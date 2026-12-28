@@ -1,0 +1,7 @@
+repository = "spore-lang/basic-cli"
+repository-id = 1200559335
+owner-id = 272224556
+type = "platform"
+
+[publish]
+keys = ["C2207EBBB236CB65C6BDD25457ED45DFC6B93D7B"]
