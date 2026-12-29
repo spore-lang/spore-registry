@@ -58,6 +58,12 @@ install or a failed build leaves the default alone.
 run. Review the source before `spx --fetch NAME`: this fetches **and runs**
 the application. Put runner options before the name. Use `./name` for a local project.
 
+### Projects still on Spore `0.0.1-alpha.2`
+
+Keep `basic-cli = "=0.0.1-alpha.1"` and select `semver@0.0.1-alpha.1` or
+`sprout@0.0.1-alpha.1` explicitly with `spx`. Upgrade Spore before using
+`utf8check`. Its `0.0.1-alpha.1` release fails type checking on that compiler.
+
 ## Moving to the Alpha toolchain
 
 For projects locked to `basic-cli` `0.0.1-alpha.1` or `0.0.1-alpha.2`,
