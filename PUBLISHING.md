@@ -124,7 +124,15 @@ JSON response contains `oid`, `status` and an optional `message`.
 | 503 | `failed` | Verification retries exhausted. Check Git; a fresh authorized POST can retry. |
 
 The alarm calls the [private Worker](private/worker.mjs) to recheck current policy, both
-signatures and the exact source tag. Transient failures get up to three retries.
+signatures and the exact source tag. Transient failures get up to three retries
+within two hours of acceptance. For a GitHub rate limit the runner returns an
+internal `429` with `Retry-After`. The receipt stays `accepted` and saves the
+next alarm no earlier than the indicated delay or reset, with a minimum wait
+of one minute that doubles on each retry. Neither a restart nor a duplicate
+POST renews the budget. If the wait would exhaust it, the receipt becomes
+`failed`. Poll with `spore publish --status` instead of resubmitting while
+`accepted`.
+
 If the writer succeeded but the reply was lost, replay finds the same immutable
 record instead of appending again. A conflicting pin or a yank is never replaced.
 
@@ -260,11 +268,12 @@ Enforce ingress limits before enabling writes. The private limiter bounds
 well-formed requests before acquiring credentials (12 per minute **per action
 and location**, approximate). Reserve its namespace in the account first.
 This is not a global quota: anonymous source REST requests share GitHub's IP
-budget. The Worker respects retry hints within an isolate. Monitor 403/429 and
-failed receipts. The service bounds API responses to 2 MiB, each snapshot to
-8 MiB of selected blobs, 128 directory listings and 16,384 entries, and a
-source to 128 files. Check the limits and request latency against real traffic
-before activation. These are hosting limits, not new index fields.
+budget. The runner also backs off other requests in the same isolate. Monitor
+private 429 responses and failed receipts. The service bounds API responses to
+2 MiB, each snapshot to 8 MiB of selected blobs, 128 directory listings and
+16,384 entries, and a source to 128 files. Check the limits and request latency
+against real traffic before activation. These are hosting limits, not new index
+fields.
 
 1. Verify that a released client supports the branch switch and POST. Protect
    `index` against deletion and non-fast-forward updates **before** seeding it.

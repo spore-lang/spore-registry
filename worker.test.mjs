@@ -7,6 +7,7 @@ const id = `spore/packages/math/v1.2.3/${oid}`;
 const url = `https://registry.example/v1/publish/${id}`;
 const ok = () => new Response(null, { status: 204 });
 const reject = () => Response.json({ message: 'tag moved' }, { status: 422 });
+const limited = seconds => new Response(null, { status: 429, headers: { 'Retry-After': String(seconds) } });
 
 function fixture(publish, limit = () => ({ success: true })) {
   const data = new Map();
@@ -23,6 +24,7 @@ function fixture(publish, limit = () => ({ success: true })) {
     RUNNER: { async fetch(target, init) {
       const body = new TextDecoder().decode(init.body);
       if (target === `https://runner/authorize/${id}`) {
+        if (body === 'limited') { return limited(60); }
         if (body === 'offline') {
           throw new Error('runner offline');
         }
@@ -33,7 +35,7 @@ function fixture(publish, limit = () => ({ success: true })) {
       return publish();
     } },
   };
-  const submission = new Submission({ storage }, env);
+  let submission = new Submission({ storage }, env);
   const namespace = {
     getByName(name) {
       assert.equal(name, id);
@@ -42,6 +44,7 @@ function fixture(publish, limit = () => ({ success: true })) {
   };
   return {
     storage, alarms,
+    restart: () => { submission = new Submission({ storage }, env); },
     request: async (body, ip = '192.0.2.1', target = url) => {
       const headers = { 'CF-Connecting-IP': ip };
       const req = new Request(target, body === undefined ? { headers } : {
@@ -61,6 +64,7 @@ await test('only an authorized, durably scheduled POST has a receipt', async () 
     assert.equal((await request(proof))[0], 422);
   }
   assert.deepEqual(await request('offline'), [503, { oid, status: 'unavailable' }]);
+  assert.deepEqual(await request('limited'), [503, { oid, status: 'unavailable' }]);
   assert.deepEqual(await request(), [404, { oid, status: 'unpublished' }]);
   assert.deepEqual(alarms, []);
   storage.sync = async () => { throw new Error('storage unavailable'); };
@@ -99,6 +103,83 @@ await test('lost response and duplicate submission resume one job; retries stop 
   assert.equal(attempts, 2);
   assert.deepEqual(await request('proof'), [200, { oid, status: 'indexed' }]);
   assert.equal(alarms.length, 1);
+});
+
+await test('a deferred publication survives restart, replay and an early alarm', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let attempts = 0;
+  const { request, alarm, alarms, restart } = fixture(() => ++attempts === 1 ? limited(3600) : ok());
+  const accepted = [202, { oid, status: 'accepted' }];
+  assert.deepEqual(await request('proof'), accepted);
+  await alarm();
+  const due = now + 3_600_000;
+  assert.equal(alarms.at(-1), due);
+  restart();
+  now = due - 1;
+  assert.deepEqual(await request('proof'), accepted);
+  assert.equal(alarms.length, 2);
+  alarms.length = 0;
+  assert.deepEqual(await request('proof'), accepted);
+  assert.deepEqual(alarms, [due]);
+  alarms.length = 0;
+  await alarm();
+  assert.deepEqual(alarms, [due]);
+  assert.equal(attempts, 1);
+  assert.deepEqual(await request(), accepted);
+  now = due;
+  await alarm();
+  await alarm();
+  assert.equal(attempts, 2);
+  assert.deepEqual(await request(), [200, { oid, status: 'indexed' }]);
+});
+
+await test('new alarms cannot reset the retry count or extend the two-hour deadline', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const failed = [503, { oid, status: 'failed' }];
+  const job = fixture(() => limited(3601));
+  await job.request('proof');
+  await job.alarm();
+  now = job.alarms.at(-1);
+  job.restart();
+  await job.request('proof');
+  await job.alarm();
+  assert.deepEqual(await job.request(), failed);
+  assert.equal(job.alarms.length, 2);
+
+  let limitedNow = false;
+  const mixed = fixture(() => limitedNow ? limited(300) : new Response(null, { status: 503 }));
+  await mixed.request('proof');
+  await assert.rejects(mixed.alarm());
+  await assert.rejects(mixed.alarm(1));
+  limitedNow = true;
+  await mixed.alarm(2);
+  now = mixed.alarms.at(-1);
+  mixed.restart();
+  limitedNow = false;
+  await mixed.alarm();
+  assert.deepEqual(await mixed.request(), failed);
+});
+
+await test('only a bounded private rate-limit response defers work', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const hint of ['-1', '1e3', '0', 'NaN', 'Infinity', '1, 2']) {
+    const { request, alarm, alarms } = fixture(() => limited(hint));
+    await request('proof');
+    await assert.rejects(alarm());
+    assert.equal(alarms.length, 1);
+  }
+  let attempts = 0;
+  const { request, alarm, alarms } = fixture(() => { attempts++; return limited(1); });
+  await request('proof');
+  await alarm();
+  assert.equal(alarms.at(-1), now + 60_000);
+  now += 7_200_000;
+  await alarm();
+  assert.deepEqual(await request(), [503, { oid, status: 'failed' }]);
+  assert.equal(attempts, 1);
 });
 
 await test('a retry repairs a missing wake-up without rescheduling a running job', async () => {
