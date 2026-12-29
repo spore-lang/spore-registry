@@ -44,13 +44,14 @@ async function fixture(t, signed = payload, content = signed) {
   s.pages.set(`${url}/git/tags/${tag}`, { sha: tag, tag: label, object: { type: 'commit', sha: rev }, verification });
   const intent = await proof(`spore-submit-v1\nregistry ${scope}\ntag ${label}\nobject ${tag}\n`);
   const env = { WRITES: 'enabled', WRITER_KEY: secret, REQUESTS: { limit: () => ({ success: true }) } };
-  async function send(action, body = intent) {
+  async function invoke(action, body = intent) {
     const request = new Request(`https://runner/${action}/${label}/${tag}`, {
       method: 'POST', body, headers: { 'Content-Length': String(Buffer.byteLength(body)) },
     });
-    return (await worker.fetch(request, env)).status;
+    return worker.fetch(request, env);
   }
-  return { s, send, env, registry, metadata, ref, verification, intent };
+  const send = async (...args) => (await invoke(...args)).status;
+  return { s, invoke, send, env, registry, metadata, ref, verification, intent };
 }
 
 await test('paused, malformed and throttled requests cannot obtain read or write grants', async t => {
@@ -127,6 +128,62 @@ await test('publish rechecks repository ownership, tag, source bytes and revocat
   const revoked = await revokeKey({ key: keys.publicKey, revocationCertificate: keys.revocationCertificate });
   s.snapshot(s.main, { ...registry, [file]: revoked.publicKey });
   assert.equal(await send('authorize'), 422);
+  assert.ok(!s.grants.includes('write'));
+});
+
+await test('a rate-limited read-back can confirm the original write without another grant', async t => {
+  const { s, invoke } = await fixture(t);
+  let now = Date.now() - 120_000;
+  t.mock.method(Date, 'now', () => now);
+  const upstream = globalThis.fetch;
+  let limited = true;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (limited && url.endsWith(`/${s.next}/packages/math/1.2.3.toml`)) {
+      limited = false;
+      return new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+    }
+    return upstream(url, init);
+  });
+  const result = await invoke('publish');
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get('Retry-After'), '120');
+  assert.equal(s.writes.length, 1);
+  now += 120_000;
+  assert.equal((await invoke('publish')).status, 204);
+  assert.equal(s.writes.length, 1);
+  assert.equal(s.grants.filter(grant => grant === 'write').length, 1);
+});
+
+await test('source throttling carries the remaining delay, then publish rechecks authorization', async t => {
+  const { s, send, invoke, registry } = await fixture(t);
+  assert.equal(await send('authorize'), 204);
+  // Finish the isolate-wide cooldown before restoring the real clock.
+  let now = Math.floor(Date.now() / 1000) * 1000 - 3_600_000;
+  t.mock.method(Date, 'now', () => now);
+  const upstream = globalThis.fetch;
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (new URL(url).pathname === `/repos/${repository}`) {
+      reads++;
+      return new Response(null, { status: 403, headers: {
+        'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(now / 1000 + 3600), 'Retry-After': 'invalid',
+      } });
+    }
+    return upstream(url, init);
+  });
+  for (const remaining of [3600, 3000]) {
+    const result = await invoke('publish');
+    assert.equal(result.status, 429);
+    assert.equal(result.headers.get('Retry-After'), String(remaining));
+    assert.equal(await result.text(), '');
+    now += 600_000;
+  }
+  assert.equal(reads, 1);
+  now += 2_400_000;
+  const revoked = await revokeKey({ key: keys.publicKey, revocationCertificate: keys.revocationCertificate });
+  s.snapshot(s.main, { ...registry, [file]: revoked.publicKey });
+  assert.equal(await send('publish'), 422);
+  assert.equal(reads, 1);
   assert.ok(!s.grants.includes('write'));
 });
 

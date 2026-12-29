@@ -1,4 +1,4 @@
-import { api, oid, read, ref, registry, Snapshot } from './git.mjs';
+import { api, oid, RateLimited, read, ref, registry, Snapshot } from './git.mjs';
 import { installationToken } from './github.mjs';
 import { releasePath, render } from './record.mjs';
 import { available, requireValid } from './validation.mjs';
@@ -77,7 +77,8 @@ export async function append(secret, policy, index, { subject, pin, tag, signer 
   try {
     await unchanged(main, commit.oid, reader);
     await confirm(index, new Snapshot(registry, commit.oid, reader), path, content);
-  } catch {
-    throw new Error('Index update not confirmed');
+  } catch (error) {
+    if (error?.constructor === RateLimited) { throw error; }
+    throw new Error('Index update not confirmed', { cause: error });
   }
 }

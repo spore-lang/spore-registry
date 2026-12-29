@@ -9,11 +9,22 @@ const headers = {
   'User-Agent': 'spore-registry',
 };
 
+export class RateLimited extends Error {
+  constructor(until) {
+    super('GitHub rate limited');
+    this.until = until;
+  }
+}
+
 // Honor GitHub's backoff in this isolate; only the public receipt schedules retries.
 const retryAt = new Map();
+const milliseconds = seconds => /^\d{1,10}$/.test(seconds) ? Number(seconds) * 1000 : 0;
+
 async function request(url, { token, body, status = 200, limit = 2 << 20 } = {}) {
   const bucket = token ? 'registry' : new URL(url).hostname;
-  available(Date.now() >= (retryAt.get(bucket) ?? 0));
+  const pending = retryAt.get(bucket);
+  if (pending > Date.now()) { throw new RateLimited(pending); }
+  if (pending) { retryAt.delete(bucket); }
   const response = await fetch(url, {
     redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5000),
     method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
@@ -21,11 +32,17 @@ async function request(url, { token, body, status = 200, limit = 2 << 20 } = {})
       ...(body && { 'Content-Type': 'application/json' }) },
   });
   if (response.status === 429 || response.status === 403) {
-    const seconds = Number(response.headers.get('retry-after'));
-    const reset = response.headers.get('x-ratelimit-remaining') === '0'
-      ? Number(response.headers.get('x-ratelimit-reset')) * 1000 : 0;
-    const until = Math.max(reset, Date.now() + seconds * 1000);
-    if (until > Date.now()) { retryAt.set(bucket, until); }
+    const now = Date.now();
+    const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+    const reset = exhausted ? milliseconds(response.headers.get('x-ratelimit-reset')) : 0;
+    const delay = milliseconds(response.headers.get('retry-after'));
+    if (response.status === 429 || exhausted || delay) {
+      const until = Math.max(reset, now + delay, retryAt.get(bucket) ?? 0);
+      const next = until > now ? until : now + 60_000;
+      // A bad timestamp must not disable unrelated submissions indefinitely.
+      retryAt.set(bucket, Math.min(next, now + 2 * 60 * 60 * 1000));
+      throw new RateLimited(next);
+    }
   }
   available(response.status === status);
   const chunks = [];

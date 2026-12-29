@@ -1,4 +1,4 @@
-import { ref, registry, Snapshot } from './git.mjs';
+import { RateLimited, ref, registry, Snapshot } from './git.mjs';
 import { installationToken } from './github.mjs';
 import { authorize, checkTag, publisher, remoteTag, scope, signature, verifyRelease } from './publish.mjs';
 import { available, decode, Rejected, requireValid } from './validation.mjs';
@@ -43,6 +43,10 @@ export default {
       return new Response(null, { status: 204 });
     } catch (error) {
       if (error?.constructor === Rejected) { return Response.json({ message: error.message }, { status: 422 }); }
+      if (error?.constructor === RateLimited) {
+        const seconds = Math.max(1, Math.ceil((error.until - Date.now()) / 1000));
+        return new Response(null, { status: 429, headers: { 'Retry-After': String(seconds) } });
+      }
       return new Response(null, { status: 503 });
     }
   },
