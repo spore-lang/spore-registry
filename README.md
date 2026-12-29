@@ -110,6 +110,11 @@ above against the live index without the override.
   pins a version. Use `*`, a numeric prefix, `^`, `~`, `=`, `<`, `>`, `<=`,
   `>=` or a comma-separated intersection. Prereleases require an explicit
   prerelease comparator with the same major, minor and patch.
+- A source manifest may set `requires-spore` in `[package]` using the same
+  requirement syntax, for example `requires-spore = ">=0.0.1-alpha.3"`.
+  The registry validates the syntax and hashes the original manifest. The CLI
+  checks its version when loading the source. The index and lockfile formats
+  stay unchanged, so version selection still uses package constraints alone.
 - Resolve one version per name. Try names in lexical order and compatible
   versions in descending order; backtrack on conflicts and cycles. New
   resolutions exclude yanked versions. Existing locks still work after a yank.

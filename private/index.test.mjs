@@ -66,6 +66,25 @@ await test('review uses committed source blobs and rechecks new pins only', asyn
   await assert.rejects(new Checkout(repo, linked).sources({ type: 'package' }), /irregular/);
 });
 
+await test('the compiler requirement is checked and hashed with the source, outside the index record', async () => {
+  const rule = { repository: 'example/math', type: 'package' };
+  const files = new Map([['src/number.sp', encode('pub fn number() -> Int { 1 }\n')]]);
+  const verify = line => {
+    files.set('spore.toml', encode(manifest + line + '\n'));
+    return describe(files, rule, 'math', pin.version, pin.rev);
+  };
+  const result = await verify('requires-spore=">=0.0.1-alpha.3"');
+  assert.deepEqual(result, {
+    ...pin, dependencies: {}, sha256: '35b0a13b43a4703fc261406b8320fd80e2daddd7b41f08fcc162261968a25dfb',
+  });
+  const bounded = await verify('requires-spore=">=0.0.1-alpha.3, <1"');
+  assert.notEqual(bounded.sha256, result.sha256);
+  for (const bad of ['true', '""', '"invalid"', '"1.x"', '"1.2.3+build"', '">=0.0.1-alpha.03"']) {
+    await assert.rejects(verify('requires-spore=' + bad), /requirement|version|prerelease/);
+  }
+  await assert.rejects(verify('requires-spore="1"\nunknown=true'), /unexpected package identity/);
+});
+
 const catalog = value => new Map([[path, value]]);
 
 await test('one-way yanks never change a pin or permit replacement', () => {

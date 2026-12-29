@@ -86,7 +86,12 @@ export async function describe(files, rule, name, release, rev, catalog) {
     'missing manifest, tool lock or modules');
   version(release);
   const m = toml(files.get('spore.toml'));
-  check(exact(m.package, ['name', 'version', 'type']) && nonempty(name) && namePattern.test(name) &&
+  const fields = ['name', 'version', 'type'];
+  if (m.package?.['requires-spore'] !== undefined) {
+    requirement(m.package['requires-spore']);
+    fields.push('requires-spore');
+  }
+  check(exact(m.package, fields) && nonempty(name) && namePattern.test(name) &&
     m.package.name === name && m.package.version === release && m.package.type === rule.type, 'unexpected package identity');
   const deps = m.dependencies ?? {};
   dependencies(name, deps);
