@@ -8,8 +8,13 @@ repository. Resolving packages needs only Git, not the submission service.
 ## Find and use a package
 
 Use Spore `0.0.1-alpha.4` for the examples below. Run `spore search` to see
-one active version per name, or `spore search cli --json` to inspect its
-source and dependencies. Search does not download the packages.
+one active version per kind and name, or `spore search cli --json` to inspect
+sources and dependencies without downloading the packages.
+
+`spore add` selects libraries and platforms. `spore install` and `spx` select
+tools. The `semver` tool does not claim the library name `semver`. Check the
+kind and source even when names match. An empty search does not mean a name
+is free: unpublished registrations and withdrawn versions are not listed.
 
 To see **all** versions in a fresh clone, run
 `git ls-tree --name-only origin/main:packages/basic-cli` before activation.
@@ -153,10 +158,11 @@ Neither a lock nor a record grants file, terminal or subprocess access.
 
 ## Publish a release
 
-With [signed publication](PUBLISHING.md), register a name and its authorized
-keys by PR once, then use `spore publish` in the source repository. It pushes
-a signed tag and explicitly submits it for verification. The registry never
-scans for tags. Check `spore publish --status` if the response is lost.
+With [signed publication](PUBLISHING.md), follow the [name policy](PUBLISHING.md#name-policy)
+to register a name and its authorized keys by PR once. Then use `spore publish`
+in the source repository. It pushes a signed tag and explicitly submits it
+for verification. The registry never scans for tags. Check
+`spore publish --status` if the response is lost.
 Only an active record in the Git index confirms publication.
 
 Installing the verifier does not activate publication. Review and publication

@@ -37,6 +37,63 @@ under the old rule, not existing pins. [Pause writes](#changing-policy) before
 changing any active rule or key. Never grant source maintainers index
 write access or put private material here.
 
+### Name policy
+
+A short name belongs to a project, not to an account, repository URL or key.
+Libraries and platforms share `packages/`. Applications use `tools/`. The
+same name in the other namespace requires its own review and grants no
+publishing rights here. A tool cannot depend on a package of its own name,
+even transitively through its lock.
+
+Prefer lowercase `kebab-case` within the [index grammar](README.md#git-index-v1).
+Within each namespace, `foo-bar` and `foo_bar` conflict. Use the registered
+spelling literally in manifests, commands and signatures. `foo` does not
+reserve `foo-extra`.
+
+[CI](index.mjs) checks proposed registrations against each other and the
+catalog, including withdrawn versions on the protected `index`. In both
+namespaces `spore`, `sporec`, `sporex`, `sp`, `spc`, `spx`, `std`, `builtin`,
+`spore-registry` and `spore-lsp` are reserved for `spore-lang` (GitHub owner
+ID `272224556`). The same separator rule applies. Other `spore-` names need
+review for implied endorsement, not automatic rejection. The language team
+has no priority on general names such as `json`, `http` and `math`.
+
+**First complete, valid application wins.** In the registration PR, link a
+public commit with a matching `spore.toml`, a working implementation and a
+usage example or test. Show control of the repository and identify the public
+signing key. Use the time the evidence became complete, not the time someone
+opened an issue, created a repository or pushed a tag. Reject placeholders,
+bulk reservations, typosquatting and impersonation. Check similar names and
+the other namespace, especially before giving an executable the name of an
+existing library. Compiler examples qualify only as independently useful,
+maintained projects, on the same terms as other applicants.
+
+**Before the first indexed version**, protect the name for 30 days from the
+registration merge on `main`. Key rotation does not restart the clock. There
+is no automatic expiry. After that period, notify the registrant and record
+the notice, original merge date and release checks in a removal PR. Resolve
+any pending or uncertain submissions before proceeding. [Pause writes](#changing-policy)
+and recheck the protected catalog before merging. Any version blocks release
+of the name. For example, with fresh refs:
+
+```sh
+git log -1 --first-parent --no-renames --diff-filter=A --format='%cI %H' origin/main -- publishers/packages/math.toml
+git ls-tree -r --name-only origin/index -- packages/math
+```
+
+**After any version is indexed**, the name stays with the project permanently,
+even if all versions are withdrawn, the repository disappears or the project
+is inactive. Revoking publishing access never frees a name. A restoration or
+handoff requires a reviewed PR showing project continuity, the current
+maintainers' consent or documented recovery evidence, and verification of the
+new repository and keys. Change only future authorization. Never reassign a
+published name to an unrelated project or replace historical pins.
+
+Reviewers check eligibility, the 30-day hold and continuity. CI allows the
+same literal spelling across versions and cannot tell a handoff from a
+reassignment. Document the decision in the PR. If evidence is missing or
+contested, keep the existing claim until the dispute is resolved.
+
 ## Request a release
 
 Test, update `spore.toml` and commit. For tools commit the registry-only lock
