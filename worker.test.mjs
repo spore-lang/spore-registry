@@ -113,7 +113,10 @@ await test('per-IP POST throttling blocks before spending aggregate capacity or 
     },
   });
   assert.equal((await request('proof', '192.0.2.1'))[0], 202);
-  assert.deepEqual(await request('proof', '192.0.2.1'), [503, { oid, status: 'unavailable', message: 'Too many requests; retry later' }]);
+  // A throttled invalid proof must return 503 before touching aggregate capacity or runner (which would return 422).
+  const [code, reply] = await request('invalid', '192.0.2.1');
+  assert.equal(code, 503);
+  assert.equal(reply.status, 'unavailable');
   assert.deepEqual(globalCalls, ['global:POST']);
   // GET polling from the same IP and POSTs from another IP still succeed.
   assert.equal((await request(undefined, '192.0.2.1'))[0], 202);

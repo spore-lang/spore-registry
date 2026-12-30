@@ -44,16 +44,14 @@ export default {
     const [, id, oid] = match;
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     // Polling must not spend submission capacity. Changing the tag must not reset it.
-    if (!(await env.INGRESS.limit({ key: `${request.method}:${ip}` })).success) {
-      return receipt(oid, 'unavailable', 'Too many requests; retry later');
-    }
-    if (request.method === 'POST' && !(await env.POST_INGRESS.limit({ key: `POST:${ip}` })).success) {
-      return receipt(oid, 'unavailable', 'Too many requests; retry later');
-    }
-    // Bound aggregate per-location bursts and sustained traffic across IPs before RUNNER or DO.
+    // Check per-IP buckets before per-location aggregate buckets so one IP cannot drain shared capacity.
     const scope = `global:${request.method}`;
-    if (!(await env.GLOBAL_BURST.limit({ key: scope })).success ||
-        !(await env.GLOBAL_SUSTAINED.limit({ key: scope })).success) {
+    if (
+      !(await env.INGRESS.limit({ key: `${request.method}:${ip}` })).success ||
+      (request.method === 'POST' && !(await env.POST_INGRESS.limit({ key: `POST:${ip}` })).success) ||
+      !(await env.GLOBAL_BURST.limit({ key: scope })).success ||
+      !(await env.GLOBAL_SUSTAINED.limit({ key: scope })).success
+    ) {
       return receipt(oid, 'unavailable', 'Too many requests; retry later');
     }
     if (request.method === 'POST') {
