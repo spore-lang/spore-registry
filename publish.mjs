@@ -1,7 +1,6 @@
 // Rehearse one signed tag in a disposable bare registry. No POST, credentials or push.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve as absolute } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Checkout, git, resolve } from './private/checkout.mjs';
 import { Snapshot } from './private/git.mjs';
@@ -17,10 +16,29 @@ function localTag(repo, { label, tag }) {
   return { rev: resolve(repo, `${tag}^{commit}`), payload: raw.slice(0, start), armor: raw.slice(start) };
 }
 
-function appendLocal(repo, main, base, { subject, pin, tag, signer }) {
+function storeLocal(repo, tmp, key, bytes) {
+  const parts = key.split('/');
+  const file = parts.pop();
+  let dir = repo;
+  for (const part of parts) {
+    dir = join(dir, part);
+    if (!lstatSync(dir, { throwIfNoEntry: false })) { mkdirSync(dir); }
+    check(lstatSync(dir).isDirectory(), 'invalid archive directory');
+  }
+  // Link a complete file without replacing another publisher's bytes.
+  const target = join(dir, file);
+  const staged = join(tmp, file);
+  writeFileSync(staged, bytes, { flag: 'wx' });
+  try { linkSync(staged, target); }
+  catch (error) { if (error.code !== 'EEXIST') { throw error; } }
+  check(lstatSync(target).isFile() && readFileSync(target).equals(bytes), 'conflicting local archive');
+}
+
+function appendLocal(repo, main, base, { subject, pin, tag, signer, archives }) {
   const path = releasePath(subject, pin);
-  const tmp = mkdtempSync(join(tmpdir(), 'spore-index-'));
+  const tmp = mkdtempSync(absolute(repo, 'spore-index-'));
   try {
+    for (const [key, bytes] of archives) { storeLocal(repo, tmp, key, bytes); }
     const stage = (...args) => git(repo, args, undefined, join(tmp, 'index')).toString().trim();
     stage('read-tree', base);
     const blob = git(repo, ['hash-object', '-w', '--stdin'], render(pin)).toString().trim();

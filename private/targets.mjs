@@ -1,3 +1,4 @@
+import { packTarget } from './archive.mjs';
 import { checksum } from './catalog.mjs';
 import { kinds, namePattern, platform, targetDirectory, validateTargets } from './manifest.mjs';
 import { encode, exact, requireValid as check, table, toml } from './validation.mjs';
@@ -22,7 +23,7 @@ async function readRoots(source) {
 
 // Readers can reproduce a single digest from its index descriptor and that directory alone.
 export async function project(source, kind, descriptor, roots) {
-  const { sha256, ...target } = descriptor;
+  const { sha256, 'archive-sha256': _digest, 'archive-size': _size, ...target } = descriptor;
   const dir = targetDirectory(kind, target);
   const files = await source.modules(dir, new Map());
   check(files.size > 0, 'missing target modules');
@@ -130,7 +131,7 @@ export async function checkRoot(name, release, targets, kind, root, catalog) {
   }
 }
 
-export async function describeTargets(source, rule, name, release, catalog) {
+export async function describeTargets(source, rule, name, release, catalog, archives) {
   const bytes = await source.file('spore.toml', { source: true });
   const { package: pkg, ...targets } = toml(bytes);
   version(release);
@@ -143,8 +144,12 @@ export async function describeTargets(source, rule, name, release, catalog) {
   for (const kind of kinds) {
     const target = targets[kind];
     if (!target) { continue; }
-    const { sha256 } = await project(source, kind, target, roots);
+    const { files, sha256 } = await project(source, kind, target, roots);
+    const archive = await packTarget(pkg, kind, files);
+    archives?.set(archive.key, archive.bytes);
     target.sha256 = sha256;
+    target['archive-sha256'] = archive.sha256;
+    target['archive-size'] = BigInt(archive.bytes.length);
     inputs.set(kind, encode(sha256));
     // A tool lock always covers the tool, its library and its selected platform.
     if (roots[kind] || (targets.tool && (kind === 'library' || targets.tool.platform.name === name))) { continue; }

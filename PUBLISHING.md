@@ -199,6 +199,29 @@ POST renews the budget. If the wait would exhaust it, the receipt becomes
 If the writer succeeded but the reply was lost, replay finds the same immutable
 record instead of appending again. A conflicting pin or a yank is never replaced.
 
+## Archive storage
+
+Before deploying either private Worker mode, bind `ARCHIVES` to the private
+R2 bucket `spore-registry-archives` in the service account. Keep bucket
+listing, public bucket endpoints and expiration rules disabled. The public
+Worker forwards only [digest-qualified GET and HEAD requests](TARGETS.md#download-one-target)
+to the private runner. Downloads share a rate-limit key separate from
+submission and polling. They require no GitHub access and continue during
+publication pauses.
+
+For a signed v2 release the runner constructs one archive per target from
+verified source blobs. After validating the signature, source digest and
+lock, it conditionally creates each object at its download path (without the
+leading slash). It checks the stored SHA-256 and byte count before requesting
+an index write. A retry can reuse identical objects. Storage failures are
+retryable and conflicting objects are never overwritten.
+
+The index commit publishes all targets together. R2 and Git have separate
+transactions. An interrupted attempt can leave unreferenced objects readable
+by exact digest and filename. A successful download alone cannot establish
+publication. Keep objects for withdrawn releases so existing locks can be
+restored. Never delete a referenced object during rollback.
+
 ## Public Worker
 
 [cloudflare.config.ts](cloudflare.config.ts) configures only the public edge.
@@ -249,6 +272,12 @@ It never pushes. Public mode reads GitHub anonymously over HTTPS.
 node publish.mjs registry.git tools/calc 1.2.3 "$oid"          # verify only
 node publish.mjs registry.git tools/calc 1.2.3 "$oid" --apply  # append locally
 ```
+
+For a v2 request, use `packages/NAME` for every combination of targets.
+Verification alone writes no files. With `--apply` the local runner stages
+the same tarballs under `registry.git/v2/archives/<archive-sha256>/`
+before updating the index. This mirrors the public URL layout outside the
+Git tree and requires no cloud credentials.
 
 Each new record gets one commit recording the policy revision, tag object
 and signer. A local Git transaction checks both input refs and advances only
@@ -324,7 +353,7 @@ pnpm exec vp build private --config ./vite.config.ts --mode publish
 node --test private/cloudflare.integration.mjs
 ```
 
-Both private actions verify the detached proof and check the `index` checkpoint.
+Both private publication actions verify the detached proof and check the `index` checkpoint.
 A pause prevents new acceptance and writes; an already accepted receipt can
 exhaust its retries during a pause. Only `publish` reads the exact signed tag
 and pinned sources. Missing signature bytes, truncated trees, rate limits and

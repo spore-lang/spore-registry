@@ -120,9 +120,10 @@ export async function verifyRelease(request, { rev, payload, armor }, index, sou
     return null;
   }
   await index.requireUnpublished(name, release);
+  const archives = new Map();
   const pin = rule.targets
-    ? await describeTargets(source, rule, name, release, targetCatalog(index, (dep, p) => legacyKind(load(p), dep, p)))
+    ? await describeTargets(source, rule, name, release, targetCatalog(index, (dep, p) => legacyKind(load(p), dep, p)), archives)
     : await describe(await source.sources(rule), rule, name, release, rev, index);
   check(pin.sha256 === sha256, 'source checksum mismatch');
-  return { subject, pin, tag, signer };
+  return { subject, pin, tag, signer, archives };
 }

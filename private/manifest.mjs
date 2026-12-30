@@ -40,8 +40,11 @@ export function validateTargets(name, targets, indexed = false) {
     check(kinds.includes(kind) && table(target), 'unexpected target');
     const allowed = ['dependencies', 'requires-spore'];
     if (indexed) {
-      allowed.push('sha256');
-      check(nonempty(target.sha256) && /^[a-f0-9]{64}$/.test(target.sha256), 'invalid target digest');
+      allowed.push('sha256', 'archive-sha256', 'archive-size');
+      for (const key of ['sha256', 'archive-sha256']) {
+        check(nonempty(target[key]) && /^[a-f0-9]{64}$/.test(target[key]), 'invalid target digest');
+      }
+      check(typeof target['archive-size'] === 'bigint' && target['archive-size'] > 0n, 'invalid archive size');
     }
     if (target['requires-spore'] !== undefined) { requirement(target['requires-spore']); }
     dependencies(name, target.dependencies ?? {});

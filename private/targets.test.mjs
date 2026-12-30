@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { unpackTar } from 'modern-tar';
 import { Snapshot } from './git.mjs';
 import { checkRoot, describeTargets, project, targetCatalog } from './targets.mjs';
 import { parseRecord, releasePath, render } from './record.mjs';
-import { encode } from './validation.mjs';
+import { encode, toml } from './validation.mjs';
 
 const rule = { repository: 'example/volvox', targets: ['library', 'tool'] };
 const read = file => readFileSync(new URL('./fixtures/volvox/' + file, import.meta.url), 'utf8');
@@ -34,6 +37,56 @@ const describe = (input, index = catalog, version = '1.0.0') =>
 
 const files = { 'spore.toml': manifest, 'src/volvox.sp': library, 'cli/main.sp': cli, 'spore.lock': read('spore.lock') };
 
+await test('Volvox archives contain one projected manifest each and only the tool lock travels', async () => {
+  const archives = new Map();
+  const pin = await describeTargets(fixture(files), rule, 'volvox', '1.0.0', catalog, archives);
+  assert.equal(archives.size, 2);
+  assert.equal(pin.targets.library['archive-sha256'], '9eced3c59085011c32708936ee4ea8a8cb116483356816e45d038e024511ad80');
+  assert.equal(pin.targets.tool['archive-sha256'], 'a72a3f1acd02b012fcfd30d26228b4f08f0c55434d492bd3114bb97422cc6146');
+  const original = toml(encode(manifest));
+  for (const kind of ['library', 'tool']) {
+    const target = pin.targets[kind];
+    const stem = `volvox-1.0.0-${kind}`;
+    const data = archives.get(`v2/archives/${target['archive-sha256']}/${stem}.tar.gz`);
+    assert.equal(createHash('sha256').update(data).digest('hex'), target['archive-sha256']);
+    assert.equal(BigInt(data.length), target['archive-size']);
+    const entries = await unpackTar(gunzipSync(data));
+    const paths = kind === 'library' ? ['spore.toml', 'src/volvox.sp'] : ['cli/main.sp', 'spore.lock', 'spore.toml'];
+    assert.deepEqual(entries.map(e => e.header.name), paths.map(p => stem + '/' + p));
+    const bytes = path => entries[paths.indexOf(path)].data;
+    const projected = toml(bytes('spore.toml'));
+    assert.deepEqual(Object.keys(projected), ['package', kind]);
+    assert.deepEqual(projected.package, original.package);
+    assert.deepEqual(projected[kind], original[kind]);
+    assert.deepEqual(bytes(kind === 'library' ? 'src/volvox.sp' : 'cli/main.sp'), encode(kind === 'library' ? library : cli));
+    if (kind === 'tool') {
+      const lock = toml(bytes('spore.lock'));
+      assert.deepEqual(Object.keys(lock.roots), ['tool']);
+      assert.deepEqual(lock.roots.tool, toml(encode(files['spore.lock'])).roots.tool);
+    }
+  }
+  const edited = await describe({ ...files, 'cli/main.sp': cli + '# CLI only\n' });
+  assert.equal(edited.targets.library['archive-sha256'], pin.targets.library['archive-sha256']);
+  assert.notEqual(edited.targets.tool['archive-sha256'], pin.targets.tool['archive-sha256']);
+  const simpler = await describe({ ...files, 'spore.lock': files['spore.lock'].replace('[roots.library.packages]', '') });
+  assert.equal(simpler.targets.tool['archive-sha256'], pin.targets.tool['archive-sha256']);
+});
+
+await test('archive metadata is mandatory in the index and cannot be supplied by the publisher', async () => {
+  const pin = await describe(files);
+  const path = releasePath('packages/volvox', pin);
+  for (const bad of [
+    { 'archive-sha256': undefined }, { 'archive-sha256': 'wrong' }, { 'archive-size': '1' },
+    { 'archive-size': 0n }, { url: 'https://example.org/other.tar.gz' },
+  ]) {
+    const invalid = structuredClone(pin);
+    Object.assign(invalid.targets.tool, bad);
+    assert.throws(() => releasePath('packages/volvox', invalid));
+  }
+  assert.throws(() => parseRecord(path, encode(render(pin).replace(/^archive-size = .*$/m, ''))));
+  await assert.rejects(describe({ ...files, 'spore.toml': manifest + 'archive-size = 240\n' }), /unexpected target field/);
+});
+
 await test('one package release, independently recoverable library and tool digests', async () => {
   const pin = await describe(files);
   assert.equal(pin.targets.library.sha256, '123b06e16dcc4995c4ff71808c5de3a3caf099c6de7ae7fc114d54ef761e4bee');
@@ -43,7 +96,7 @@ await test('one package release, independently recoverable library and tool dige
   assert.equal(path, 'releases/volvox/1.0.0.toml');
   const decoded = parseRecord(path, encode(render(pin)));
   assert.equal(render(decoded), render(pin));
-  assert.deepEqual(Object.keys(decoded.targets.library).sort(), ['exposes', 'path', 'sha256']);
+  assert.deepEqual(Object.keys(decoded.targets.library).sort(), ['archive-sha256', 'archive-size', 'exposes', 'path', 'sha256']);
   const only = fixture({ 'src/volvox.sp': library });
   const content = await project(only, 'library', decoded.targets.library);
   assert.deepEqual([...content.files.keys()], ['src/volvox.sp', 'target.json']);
@@ -164,11 +217,16 @@ await test('a tool may select its own platform with a separate digest under the 
   };
   const { sha256 } = await project(fixture(app), 'platform', pf);
   app['spore.lock'] = files['spore.lock'].split('[roots.tool.packages.basic-cli]')[0] + `platform="sha256:${sha256}"\n`;
+  const archives = new Map();
   const platformOnly = await describeTargets(fixture({
     ...app, 'spore.toml': manifest.split('[library]')[0] + '[platform]' + app['spore.toml'].split('[platform]')[1],
     'spore.lock': 'ignored',
-  }), { ...rule, targets: ['platform'] }, 'volvox', '1.0.0', {});
+  }), { ...rule, targets: ['platform'] }, 'volvox', '1.0.0', {}, archives);
   assert.equal(platformOnly.targets.platform.sha256, sha256);
+  const platformKey = `v2/archives/${platformOnly.targets.platform['archive-sha256']}/volvox-1.0.0-platform.tar.gz`;
+  const entries = await unpackTar(gunzipSync(archives.get(platformKey)));
+  assert.deepEqual(entries.map(e => e.header.name), ['host/bridge.sp', 'host/cli.sp', 'host/native.sp', 'spore.toml']
+    .map(path => 'volvox-1.0.0-platform/' + path));
   const verify = () => describeTargets(fixture(app), { ...rule, targets: [...rule.targets, 'platform'] },
     'volvox', '1.0.0', { record: assert.fail });
   const pin = await verify();

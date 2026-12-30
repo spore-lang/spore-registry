@@ -233,7 +233,21 @@ platform="spore-package-v1:sha256:${pf.sha256}"
     record: path => path === pfPath ? pf : undefined, legacyKind: () => 'platform',
   });
   const signed = payload.replace(digest, hash(registration)).replace(checksum, pin.sha256);
-  const { send, s } = await fixture(t, signed, signed, { registration, files });
+  const { send, s, env } = await fixture(t, signed, signed, { registration, files });
+  const objects = new Map();
+  let unavailable = true;
+  env.ARCHIVES = {
+    put(key, body, options) {
+      assert.equal(options.onlyIf.get('If-None-Match'), '*');
+      assert.equal(options.sha256, hash(body));
+      if (unavailable && key.endsWith('-tool.tar.gz')) { throw new Error('offline'); }
+      if (objects.has(key)) { return null; }
+      const stored = { size: body.length, checksums: { sha256: Buffer.from(hash(body), 'hex') } };
+      objects.set(key, stored);
+      return stored;
+    },
+    head: key => objects.get(key),
+  };
   const legacy = '[package]\nname="console"\nversion="1.0.0"\ntype="platform"\n';
   s.snapshot(rev, { 'spore.toml': legacy }, 'example/console');
   s.files[pfPath] = render(pf);
@@ -246,7 +260,14 @@ platform="spore-package-v1:sha256:${pf.sha256}"
   s.snapshot(s.base, { ...s.files, 'packages/math/1.2.3.toml': render({ ...pf, version: '1.2.3' }) });
   assert.equal(await send('publish'), 422);
   assert.equal(s.writes.length, 0);
+  assert.equal(objects.size, 0);
   s.snapshot(s.base, s.files);
+  assert.equal(await send('publish'), 503);
+  assert.equal(objects.size, 1);
+  assert.ok(!s.grants.includes('write'));
+  assert.equal(s.writes.length, 0);
+  unavailable = false;
+  s.beforeCommit = () => assert.equal(objects.size, 2);
   assert.equal(await send('publish'), 204);
   assert.equal(await send('publish'), 204);
   const path = 'releases/math/1.2.3.toml';
@@ -255,6 +276,10 @@ platform="spore-package-v1:sha256:${pf.sha256}"
   const record = parseRecord(path, encode(s.files[path]));
   assert.equal(record.targets.library.sha256, library.sha256);
   assert.equal(record.targets.tool.sha256, pin.targets.tool.sha256);
+  for (const [kind, target] of Object.entries(record.targets)) {
+    const key = `v2/archives/${target['archive-sha256']}/math-1.2.3-${kind}.tar.gz`;
+    assert.equal(BigInt(objects.get(key).size), target['archive-size']);
+  }
   s.snapshot(s.head, { ...s.files, [path]: render({ ...pin, yanked: true }) });
   assert.equal(await send('publish'), 422);
   assert.equal(s.writes.length, 1);
@@ -264,7 +289,7 @@ await test('a legacy submission cannot take a version already held by a unified 
   const { send, s } = await fixture(t);
   s.files['releases/math/1.2.3.toml'] = render({
     format: 2n, version: '1.2.3', git: 'https://github.com/' + repository, rev, sha256: checksum,
-    targets: { library: { path: 'src', sha256: 'a'.repeat(64) } },
+    targets: { library: { path: 'src', sha256: 'a'.repeat(64), 'archive-sha256': 'b'.repeat(64), 'archive-size': 128n } },
   });
   s.snapshot(s.base, s.files);
   assert.equal(await send('publish'), 422);

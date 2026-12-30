@@ -10,10 +10,10 @@ volvox 1.0.0 / tool ───┬► volvox 1.0.0 / library
                        └► basic-cli 0.0.1-alpha.3 / platform
 ```
 
-The registry implements verification, publication and audit. The example is a
-test vector. It does not register `volvox`. Spore 0.0.1-alpha.4 understands only
-[v1](README.md#git-index-v1). A client needs target selection, the lock rules
-below and selective Git blob reads to consume these releases.
+The registry implements verification, archiving, publication, delivery and audit.
+The example is a test vector and leaves `volvox` unregistered. Spore
+0.0.1-alpha.4 understands only [v1](README.md#git-index-v1). A v2 client needs
+target selection, the lock rules below and [archive verification](#download-one-target).
 
 ## Author a package
 
@@ -118,7 +118,9 @@ The tag binds the source commit, registration digest and aggregate digest.
 The writer verifies all targets before appending a single immutable
 `releases/volvox/1.0.0.toml`. The record contains `format = 2`, `version`,
 `git`, `rev`, aggregate `sha256` and one `[targets.KIND]` per declared
-target. Each target repeats its source descriptor plus its own `sha256`.
+target. Each target repeats its source descriptor and adds `sha256` for the
+logical contents, `archive-sha256` for the compressed bytes and `archive-size`
+for their exact length in bytes.
 The path supplies the package name. Withdrawing the version sets the
 top-level `yanked = true` for all targets. A change to any target requires
 a new package version. Choose the version bump that covers the largest
@@ -133,6 +135,47 @@ old registration in the same review. A legacy tool moves from `publishers/tools/
 to `publishers/packages/`. Resume only after the verifier and clients support
 the new format. Keep all released source commits reachable.
 
+## Download one target
+
+Take the name, version, role and archive digest from a trusted index snapshot.
+For the public registry, use `GET` or `HEAD` at this path with no query.
+
+```text
+https://registry.spore-lang.dev/v2/archives/<archive-sha256>/<name>-<version>-<role>.tar.gz
+```
+
+A successful response serves `application/gzip` with no HTTP content encoding.
+A missing object returns 404. Retry throttled or unavailable downloads (429 or
+503) with backoff. Each archive contains one top-level directory named after
+the file without `.tar.gz`. The fixture produces these two archives.
+
+```text
+volvox-1.0.0-library.tar.gz          volvox-1.0.0-tool.tar.gz
+└── volvox-1.0.0-library/            └── volvox-1.0.0-tool/
+    ├── spore.toml                       ├── spore.toml
+    └── src/volvox.sp                    ├── spore.lock
+                                         └── cli/main.sp
+```
+
+The projected `spore.toml` has only `[package]` and the selected target,
+including its dependencies. A platform uses the same layout as a library.
+The tool's projected `spore.lock` has `format = 2` and only `[roots.tool]`.
+Follow the release record and this lock to resolve siblings. The tool archive
+contains neither a copy of the library nor a bundled platform.
+
+1. Bound the download by `archive-size` and verify its length and SHA-256
+   before decoding. Use the index values even when the server supplies an ETag.
+2. Read only regular files beneath the expected directory. Reject absolute
+   paths, traversal, links, duplicate names, extra files and invalid module
+   paths. Bound expanded bytes and file count before writing to the cache.
+3. Compare the projected identity and descriptor to the selected record.
+   Recompute the [logical digest](#digests) from the descriptor, module bytes
+   and, for a tool, its lock root. Check every tool pin before use.
+
+A library consumer needs only the library archive and its own dependencies.
+A CLI-only fix at a new version changes the versioned archive bytes. The
+verified library contents can still be reused by logical digest.
+
 ## Digests
 
 Use the [v1 byte framing](README.md#what-the-checksum-covers) with the following
@@ -145,20 +188,26 @@ domain strings and files. All paths are relative to the repository root.
 | `spore-tool-v2` | `target.json`, `tool.lock.json` and the tool modules |
 | `spore-release-v2` | Original `spore.toml` bytes plus one file named for each role containing its 64 lowercase hex digest bytes |
 
-The JSON files are synthetic. Serialize the target table without `sha256`
+The JSON files are synthetic. Omit the three index-only fields `sha256`,
+`archive-sha256` and `archive-size`. Serialize the remaining target descriptor
 as `target.json` and the `roots.tool` table as `tool.lock.json`. Recursively sort
 object keys in ASCII order. Keep array order. Use compact UTF-8 JSON without
 spaces or a trailing newline, with JSON.stringify string escaping. The values
 are objects, strings and arrays of strings. For example, the library descriptor
 is `{"exposes":["volvox"],"path":"src"}`.
 
-To verify a library, take its descriptor from the trusted record and fetch
-only the flat source blobs in its directory at `rev`. A full Git clone can
-transfer unrelated files. The [reference reader](private/targets.mjs) uses
-directory listings and individual blobs. It needs no tool lock, CLI sources
-or platform to verify a library. Source blobs remain in the upstream repository.
+The publisher signs the aggregate digest. The registry [builds archives](private/archive.mjs)
+from those same verified projections and binds their exact bytes in the
+protected index. Auditing a release rebuilds every archive at the pinned Git
+commit and compares both kinds of digest and the compressed sizes.
+
+Archive members are sorted by ASCII path and have mode 0644, zero UID/GID
+and epoch timestamps. The pinned TOML and tar encoders serialize the
+projection and the pinned gzip encoder uses level 9 with zero timestamp.
+Changing an encoder must preserve published bytes. Publishers and consumers
+do not need a matching compressor to sign or verify logical contents.
 
 Run `node --test private/targets.test.mjs private/index.test.mjs` after
-[installing the verifier](README.md#publish-a-release). The tests pin all three
+[installing the verifier](README.md#publish-a-release). The tests pin source and archive
 digests for the example, exercise a disconnected library consumer and rehearse
 signed publication in disposable Git repositories.

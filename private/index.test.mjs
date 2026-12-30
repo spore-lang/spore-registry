@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -333,7 +333,24 @@ await test('signed v2 releases survive a v1 dependency withdrawal and remain imm
   offline.run('branch', 'index');
   offline.run('config', 'core.bare', 'true');
   const bare = join(offline.repo, '.git');
-  await rehearse(bare, 'packages/volvox', '1.0.0', id, { 'local-source': source.repo, apply: true });
+  const publish = apply => rehearse(bare, 'packages/volvox', '1.0.0', id, { 'local-source': source.repo, apply });
+  assert.equal(await publish(false), 'verified');
+  assert.equal(existsSync(join(bare, 'v2')), false);
+  const destination = kind => join(bare, 'v2', 'archives', result.targets[kind]['archive-sha256'],
+    `volvox-1.0.0-${kind}.tar.gz`);
+  const tip = resolve(bare, 'index');
+  mkdirSync(dirname(destination('tool')), { recursive: true });
+  writeFileSync(destination('tool'), 'corrupt');
+  await assert.rejects(publish(true), /archive/);
+  assert.equal(resolve(bare, 'index'), tip);
+  assert.equal(readFileSync(destination('tool'), 'utf8'), 'corrupt');
+  rmSync(destination('tool'));
+  await publish(true);
+  assert.equal(await publish(true), 'published');
+  for (const kind of ['library', 'tool']) {
+    const bytes = readFileSync(destination(kind));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), result.targets[kind]['archive-sha256']);
+  }
   const record = 'releases/volvox/1.0.0.toml';
   const text = git(bare, ['show', 'index:' + record]).toString();
   assert.equal(text, render(result));
@@ -343,6 +360,9 @@ await test('signed v2 releases survive a v1 dependency withdrawal and remain imm
   commit({ [pfPath]: render({ ...cli, yanked: true }) });
   assert.equal(await audit(repo, undefined, fetch), 2);
   await assert.rejects(audit(repo, base, fetch), /invalid legacy/);
+  commit({ [record]: text.replace(result.targets.tool['archive-sha256'], 'c'.repeat(64)) });
+  await assert.rejects(audit(repo, published, assert.fail), /immutable/);
+  await assert.rejects(audit(repo, undefined, fetch), /metadata/);
   commit({ [record]: text.replace(result.targets.library.sha256, 'f'.repeat(64)) });
   await assert.rejects(audit(repo, published, assert.fail), /immutable/);
   await assert.rejects(audit(repo, undefined, fetch), /metadata/);
