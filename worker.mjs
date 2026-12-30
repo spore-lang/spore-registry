@@ -1,3 +1,5 @@
+import { archiveRoute } from './private/delivery.mjs';
+
 // One durable receipt per signed tag. The private runner has no public route.
 const route = /^\/v1\/publish\/(spore\/(?:packages|tools)\/[a-z][a-z0-9_-]*\/v[0-9][0-9A-Za-z.-]*\/([a-f0-9]{40}))$/;
 
@@ -35,17 +37,34 @@ export default {
   async fetch(request, env, ctx) {
     const { pathname, search } = new URL(request.url);
     const match = route.exec(pathname);
-    if (!match || search) {
+    const archive = archiveRoute.test(pathname);
+    if ((!match && !archive) || search) {
       return new Response(null, { status: 404 });
     }
-    if (request.method !== 'POST' && request.method !== 'GET') {
+    if (request.method !== 'GET' && request.method !== (archive ? 'HEAD' : 'POST')) {
       return new Response(null, { status: 405 });
     }
-    const [, id, oid] = match;
+    const [, id, oid] = match ?? [];
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     // Polling must not spend submission capacity. Changing the tag must not reset it.
-    const key = `${request.method}:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
-    if (!(await env.INGRESS.limit({ key })).success) {
+    // Check per-IP buckets before per-location aggregate buckets so one IP cannot drain shared capacity.
+    const action = archive ? 'archive' : request.method;
+    const scope = `global:${action}`;
+    if (
+      !(await env.INGRESS.limit({ key: `${action}:${ip}` })).success ||
+      (request.method === 'POST' && !(await env.POST_INGRESS.limit({ key: `POST:${ip}` })).success) ||
+      !(await env.GLOBAL_BURST.limit({ key: scope })).success ||
+      !(await env.GLOBAL_SUSTAINED.limit({ key: scope })).success
+    ) {
+      if (archive) { return new Response(null, { status: 429 }); }
       return receipt(oid, 'unavailable', 'Too many requests; retry later');
+    }
+    if (archive) {
+      try {
+        return await env.RUNNER.fetch('https://runner' + pathname, { method: request.method });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
     }
     if (request.method === 'POST') {
       const size = Number(request.headers.get('Content-Length'));
