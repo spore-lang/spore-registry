@@ -2,14 +2,25 @@
 
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
 Until [signed publication](PUBLISHING.md) is enabled, a release is published
-when its reviewed record lands on `main`. Source stays in the package's Git
-repository. Resolving packages needs only Git, not the submission service.
+when its reviewed record lands on `main`. Git holds the index and upstream
+source history. V1 readers fetch source from Git. The [v2 delivery protocol](TARGETS.md#download-one-target)
+provides a separate `.tar.gz` source archive for each target.
 
 ## Find and use a package
 
 Use Spore `0.0.1-alpha.4` for the examples below. Run `spore search` to see
-one active version per name, or `spore search cli --json` to inspect its
-source and dependencies. Search does not download the packages.
+one active version per kind and name, or `spore search cli --json` to inspect
+sources and dependencies without downloading the packages.
+
+`spore add` selects libraries and platforms. `spore install` and `spx` select
+tools. Each name belongs to [one project](PUBLISHING.md#name-policy) across
+all three roles. Check the requested role and source. Search omits unpublished
+registrations and withdrawn releases, which can still hold a name.
+
+The registry verifier also supports [one package with multiple targets](TARGETS.md).
+The `volvox` example there covers a portable library and a same-name CLI.
+Alpha.4 clients read the v1 records below. They cannot publish or consume
+the new `releases/` records.
 
 To see **all** versions in a fresh clone, run
 `git ls-tree --name-only origin/main:packages/basic-cli` before activation.
@@ -60,9 +71,12 @@ the application. Put runner options before the name. Use `./name` for a local pr
 
 ### Projects still on Spore `0.0.1-alpha.2`
 
-Keep `basic-cli = "=0.0.1-alpha.1"` and select `semver@0.0.1-alpha.1` or
-`sprout@0.0.1-alpha.1` explicitly with `spx`. Upgrade Spore before using
-`utf8check`. Its `0.0.1-alpha.1` release fails type checking on that compiler.
+Keep `basic-cli = "=0.0.1-alpha.1"` and pin the tools to the same version.
+This compiler has no `spore install` command. After reviewing the source,
+run `spx --fetch semver@0.0.1-alpha.1 compare 1.0.0 2.0.0` to prepare the
+tool and print `less`. Omit `--fetch` on subsequent offline runs.
+For Sprout, use `sprout@0.0.1-alpha.1`. Upgrade Spore before running
+`utf8check` because its first Alpha release fails type checking on this compiler.
 
 ## Moving to the Alpha toolchain
 
@@ -116,6 +130,11 @@ above against the live index without the override.
   pins a version. Use `*`, a numeric prefix, `^`, `~`, `=`, `<`, `>`, `<=`,
   `>=` or a comma-separated intersection. Prereleases require an explicit
   prerelease comparator with the same major, minor and patch.
+- A source manifest may set `requires-spore` in `[package]` using the same
+  requirement syntax, for example `requires-spore = ">=0.0.1-alpha.3"`.
+  The registry validates the syntax and hashes the original manifest. The CLI
+  checks its version when loading the source. The index and lockfile formats
+  stay unchanged, so version selection still uses package constraints alone.
 - Resolve one version per name. Try names in lexical order and compatible
   versions in descending order; backtrack on conflicts and cycles. New
   resolutions exclude yanked versions. Existing locks still work after a yank.
@@ -154,10 +173,11 @@ Neither a lock nor a record grants file, terminal or subprocess access.
 
 ## Publish a release
 
-With [signed publication](PUBLISHING.md), register a name and its authorized
-keys by PR once, then use `spore publish` in the source repository. It pushes
-a signed tag and explicitly submits it for verification. The registry never
-scans for tags. Check `spore publish --status` if the response is lost.
+With [signed publication](PUBLISHING.md), follow the [name policy](PUBLISHING.md#name-policy)
+to register a name and its authorized keys by PR once. Then use `spore publish`
+in the source repository. It pushes a signed tag and explicitly submits it
+for verification. The registry never scans for tags. Check
+`spore publish --status` if the response is lost.
 Only an active record in the Git index confirms publication.
 
 Installing the verifier does not activate publication. Review and publication
@@ -170,7 +190,7 @@ pnpm --dir private install --frozen-lockfile --ignore-scripts
 node --test worker.test.mjs private/*.test.mjs
 ```
 
-Until activation, submit each version by pull request:
+Before activation, the legacy v1 workflow accepts each version by pull request:
 
 ```sh
 node index.mjs --add https://github.com/OWNER/REPO FULL_COMMIT_ID

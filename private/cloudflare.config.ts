@@ -6,10 +6,14 @@ export default defineConfig(({ isPreview, mode }) => {
     worker: {
       name: 'spore-registry-runner', entrypoint: './worker.mjs',
       compatibilityDate: '2026-12-17', workersDev: false, previewUrls: false,
-      env: mode === 'publish' ? {
-        WRITER_KEY: bindings.secret(), WRITES: bindings.text('enabled'),
-        REQUESTS: bindings.rateLimit({ namespace: '6412615', simple: { limit: 12, period: 60 } }),
-      } : { WRITES: bindings.text('paused') },
+      env: {
+        ARCHIVES: bindings.r2({ name: 'spore-registry-archives' }),
+        WRITES: bindings.text(mode === 'publish' ? 'enabled' : 'paused'),
+        ...(mode === 'publish' ? {
+          WRITER_KEY: bindings.secret(),
+          REQUESTS: bindings.rateLimit({ namespace: '6412615', simple: { limit: 12, period: 60 } }),
+        } : null),
+      },
     },
   };
 });

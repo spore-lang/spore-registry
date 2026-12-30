@@ -1,4 +1,5 @@
-import { directoryPattern, parseRecord } from './record.mjs';
+import { directoryPattern } from './manifest.mjs';
+import { catalogs, parseRecord } from './record.mjs';
 import { available, objectId, requireValid } from './validation.mjs';
 
 export const registry = 'spore-lang/spore-registry';
@@ -82,6 +83,7 @@ export class Snapshot {
     this.trees = new Map();
     this.remaining = 8 << 20;
     this.entries = 0;
+    this.sourceCount = 0;
   }
 
   async tree(sha) {
@@ -125,13 +127,19 @@ export class Snapshot {
       names.push('spore.lock');
     }
     const root = rule.directory ? `${rule.directory}/` : '';
-    for (const name of (await this.directory(root + 'src')).keys()) {
+    const files = new Map();
+    for (const name of names) { files.set(name, await this.file(root + name, { source: true })); }
+    return this.modules('src', files, root);
+  }
+
+  async modules(dir, files, root = '') {
+    const names = [];
+    for (const name of (await this.directory(root + dir)).keys()) {
       if (!name.endsWith('.sp')) { continue; }
       requireValid(/^[A-Za-z_][A-Za-z0-9_]*\.sp$/.test(name), 'invalid module');
-      names.push('src/' + name);
+      names.push(dir + '/' + name);
     }
-    available(names.length <= 128);
-    const files = new Map();
+    available(this.sourceCount + names.length <= 128);
     for (const name of names) { files.set(name, await this.file(root + name, { source: true })); }
     return files;
   }
@@ -141,12 +149,19 @@ export class Snapshot {
     return parseRecord(path, await this.file(path));
   }
 
+  async requireUnpublished(name, version) {
+    for (const kind of catalogs) {
+      requireValid(!await this.entry(`${kind}/${name}/${version}.toml`), 'release already exists');
+    }
+  }
+
   async hasPackage(name) {
     const entries = await this.directory('packages/' + name);
     return [...entries.values()].some(item => item.path.endsWith('.toml') && item.mode === '100644');
   }
 
   async file(path, { source = false } = {}) {
+    if (source) { available(++this.sourceCount <= 128); }
     const item = await this.entry(path);
     requireValid(item?.type === 'blob' && (item.mode === '100644' || (source && item.mode === '100755')),
       'missing or irregular file');

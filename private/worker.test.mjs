@@ -3,6 +3,10 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { createMessage, generateKey, revokeKey, sign } from 'openpgp';
 import { github, secret } from './fixture.mjs';
+import { Snapshot } from './git.mjs';
+import { describeTargets, project } from './targets.mjs';
+import { parseRecord, render } from './record.mjs';
+import { encode } from './validation.mjs';
 import { scope } from './publish.mjs';
 import worker from './worker.mjs';
 
@@ -18,7 +22,8 @@ const keys = await generateKey({ type: 'ecc', curve: 'ed25519Legacy', userIDs: [
 const fingerprint = keys.publicKey.getFingerprint().toUpperCase();
 const file = `maintainers/${fingerprint}.asc`;
 const rule = `repository="${repository}"\nrepository-id=1\nowner-id=2\ntype="package"\n[publish]\nkeys=["${fingerprint}"]\n`;
-const digest = createHash('sha256').update(rule).digest('hex');
+const hash = text => createHash('sha256').update(text).digest('hex');
+const digest = hash(rule);
 const payload = `object ${rev}\ntype commit\ntag ${label}\ntagger Test <test@example.org> 1700000000 +0000\n\n` +
   `spore-publish-v1\nregistry ${scope}\nregistration ${digest}\nsource ${checksum}\n`;
 
@@ -26,12 +31,12 @@ async function proof(text) {
   return sign({ message: await createMessage({ binary: Buffer.from(text) }), signingKeys: keys.privateKey, detached: true });
 }
 
-async function fixture(t, signed = payload, content = signed) {
+async function fixture(t, signed = payload, content = signed, { registration = rule, files = source } = {}) {
   const s = github(t);
   const registry = { 'publish.toml': `format=1\nregistry="${scope}"`,
-    'publishers/packages/math.toml': rule, [file]: keys.publicKey.armor() };
+    'publishers/packages/math.toml': registration, [file]: keys.publicKey.armor() };
   s.snapshot(s.main, registry);
-  s.snapshot(rev, source, repository);
+  s.snapshot(rev, files, repository);
   const signature = await proof(signed);
   const bytes = content + signature;
   const tag = createHash('sha1').update(`tag ${Buffer.byteLength(bytes)}\0${bytes}`).digest('hex');
@@ -199,3 +204,94 @@ for (const [name, signed, raw] of [
     assert.deepEqual(s.grants, ['read']);
   });
 }
+
+await test('a signed library and CLI publish together and replay through the existing receipt', async t => {
+  const registration = rule.replace('type="package"', 'targets=["library","tool"]');
+  const files = {
+    ...source,
+    'spore.toml': source['spore.toml'].replace('type="package"',
+      '[library]\npath="src"\n[tool]\nentry="cli/main.sp"\nplatform={name="console",version="1"}'),
+    'cli/main.sp': 'import number;\n',
+  };
+  const library = await project({
+    modules: () => new Map([['src/number.sp', encode(source['src/number.sp'])]]),
+  }, 'library', { path: 'src' });
+  const pf = { version: '1.0.0', git: 'https://github.com/example/console', rev, sha256: 'b'.repeat(64) };
+  const pfPath = 'packages/console/1.0.0.toml';
+  files['spore.lock'] = `format=2
+[roots.tool.packages.math]
+version="1.2.3"
+library="sha256:${library.sha256}"
+[roots.tool.packages.console]
+version="1.0.0"
+platform="spore-package-v1:sha256:${pf.sha256}"
+`;
+  const src = new Snapshot(repository, rev);
+  src.file = path => encode(files[path]);
+  src.directory = dir => new Map([[dir === 'src' ? 'number.sp' : 'main.sp', null]]);
+  const pin = await describeTargets(src, { repository, targets: ['library', 'tool'] }, 'math', '1.2.3', {
+    record: path => path === pfPath ? pf : undefined, legacyKind: () => 'platform',
+  });
+  const signed = payload.replace(digest, hash(registration)).replace(checksum, pin.sha256);
+  const { send, s, env } = await fixture(t, signed, signed, { registration, files });
+  const objects = new Map();
+  let unavailable = true;
+  env.ARCHIVES = {
+    put(key, body, options) {
+      assert.equal(options.onlyIf.get('If-None-Match'), '*');
+      assert.equal(options.sha256, hash(body));
+      if (unavailable && key.endsWith('-tool.tar.gz')) { throw new Error('offline'); }
+      if (objects.has(key)) { return null; }
+      const stored = { size: body.length, checksums: { sha256: Buffer.from(hash(body), 'hex') } };
+      objects.set(key, stored);
+      return stored;
+    },
+    head: key => objects.get(key),
+  };
+  const legacy = '[package]\nname="console"\nversion="1.0.0"\ntype="platform"\n';
+  s.snapshot(rev, { 'spore.toml': legacy }, 'example/console');
+  s.files[pfPath] = render(pf);
+  s.snapshot(s.base, s.files);
+  assert.equal(await send('authorize'), 204);
+  s.snapshot(rev, { ...files, 'cli/main.sp': 'changed\n' }, repository);
+  assert.equal(await send('publish'), 422);
+  assert.equal(s.writes.length, 0);
+  s.snapshot(rev, files, repository);
+  s.snapshot(s.base, { ...s.files, 'packages/math/1.2.3.toml': render({ ...pf, version: '1.2.3' }) });
+  assert.equal(await send('publish'), 422);
+  assert.equal(s.writes.length, 0);
+  assert.equal(objects.size, 0);
+  s.snapshot(s.base, s.files);
+  assert.equal(await send('publish'), 503);
+  assert.equal(objects.size, 1);
+  assert.ok(!s.grants.includes('write'));
+  assert.equal(s.writes.length, 0);
+  unavailable = false;
+  s.beforeCommit = () => assert.equal(objects.size, 2);
+  assert.equal(await send('publish'), 204);
+  assert.equal(await send('publish'), 204);
+  const path = 'releases/math/1.2.3.toml';
+  assert.equal(s.writes.length, 1);
+  assert.deepEqual(s.writes[0].fileChanges.additions.map(a => a.path), [path]);
+  const record = parseRecord(path, encode(s.files[path]));
+  assert.equal(record.targets.library.sha256, library.sha256);
+  assert.equal(record.targets.tool.sha256, pin.targets.tool.sha256);
+  for (const [kind, target] of Object.entries(record.targets)) {
+    const key = `v2/archives/${target['archive-sha256']}/math-1.2.3-${kind}.tar.gz`;
+    assert.equal(BigInt(objects.get(key).size), target['archive-size']);
+  }
+  s.snapshot(s.head, { ...s.files, [path]: render({ ...pin, yanked: true }) });
+  assert.equal(await send('publish'), 422);
+  assert.equal(s.writes.length, 1);
+});
+
+await test('a legacy submission cannot take a version already held by a unified release', async t => {
+  const { send, s } = await fixture(t);
+  s.files['releases/math/1.2.3.toml'] = render({
+    format: 2n, version: '1.2.3', git: 'https://github.com/' + repository, rev, sha256: checksum,
+    targets: { library: { path: 'src', sha256: 'a'.repeat(64), 'archive-sha256': 'b'.repeat(64), 'archive-size': 128n } },
+  });
+  s.snapshot(s.base, s.files);
+  assert.equal(await send('publish'), 422);
+  assert.ok(!s.grants.includes('write'));
+});

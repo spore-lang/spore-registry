@@ -1,7 +1,8 @@
 import { createMessage, enums, readKeys, readSignature, verify } from 'openpgp';
 import { checkFormat, describe, registration } from './catalog.mjs';
-import { oid, read, ref, registry } from './git.mjs';
-import { subjectParts } from './record.mjs';
+import { oid, read, ref, registry, Snapshot } from './git.mjs';
+import { repository, subjectParts } from './record.mjs';
+import { describeTargets, legacyKind, targetCatalog } from './targets.mjs';
 import { available, decode, encode, exact, hash, objectId, Rejected, requireValid as check, toml } from './validation.mjs';
 import { version } from './versions.mjs';
 
@@ -94,7 +95,11 @@ export async function remoteTag(request) {
   return { rev: data.object.sha, payload, armor };
 }
 
-export async function verifyRelease(request, { rev, payload, armor }, index, source) {
+function dependency(pin) {
+  return new Snapshot(repository(pin.git, pin.rev), pin.rev);
+}
+
+export async function verifyRelease(request, { rev, payload, armor }, index, source, load = dependency) {
   const { rule, keys, label, target, digest, subject, name, release, tag } = request;
   const header = `object ${rev}\ntype commit\ntag ${label}\ntagger `;
   const split = payload.indexOf('\n\n');
@@ -107,13 +112,18 @@ export async function verifyRelease(request, { rev, payload, armor }, index, sou
   const sha256 = body.slice(prefix.length, -1);
   const signer = await authenticate(keys, payload, await signature(armor));
   checkFormat(await index.file('config.toml'));
-  const old = await index.record(`${subject}/${release}.toml`);
+  const destination = rule.targets ? 'releases/' + name : subject;
+  const old = await index.record(`${destination}/${release}.toml`);
   if (old) {
     check(!old.yanked && old.git === 'https://github.com/' + rule.repository && old.rev === rev &&
       old.sha256 === sha256 && old.directory === rule.directory, 'immutable or withdrawn version');
     return null;
   }
-  const pin = await describe(await source.sources(rule), rule, name, release, rev, index);
+  await index.requireUnpublished(name, release);
+  const archives = new Map();
+  const pin = rule.targets
+    ? await describeTargets(source, rule, name, release, targetCatalog(index, (dep, p) => legacyKind(load(p), dep, p)), archives)
+    : await describe(await source.sources(rule), rule, name, release, rev, index);
   check(pin.sha256 === sha256, 'source checksum mismatch');
-  return { subject, pin, tag, signer };
+  return { subject, pin, tag, signer, archives };
 }
