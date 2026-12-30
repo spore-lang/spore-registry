@@ -9,16 +9,35 @@ import { requireValid as check, same, toml } from './private/validation.mjs';
 const resetBase = 'b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad';
 const catalogPaths = ['config.toml', 'packages', 'tools'];
 const policyPaths = ['publish.toml', 'publishers', 'maintainers'];
+const reserved = new Set(['spore', 'sporec', 'sporex', 'sp', 'spc', 'spx', 'std', 'builtin', 'spore-registry', 'spore-lsp']);
+
+// Fold separators for conflicts only, never for lookups, signed subjects or pins.
+function claim(names, kind, name, source) {
+  const spelling = name.replaceAll('_', '-');
+  if (reserved.has(spelling)) {
+    // Only registrations carry an owner ID. Historical pins retain the source URL.
+    const official = source.git ? source.git.startsWith('https://github.com/spore-lang/')
+      : source['owner-id'] === 272_224_556n && source.repository.startsWith('spore-lang/');
+    check(official, `reserved name: ${kind}/${name}`);
+  }
+  const key = `${kind}/${spelling}`;
+  const prior = names.get(key);
+  check(!prior || prior === name, `${kind}/${name} conflicts with ${kind}/${prior}`);
+  names.set(key, name);
+}
 
 async function review(head) {
   const enabled = Boolean(await head.entry('publish.toml'));
   if (enabled) { checkScope(await head.file('publish.toml'), scope); }
+  const names = new Map();
   const fingerprints = new Set();
   for (const kind of (await head.directory('publishers')).keys()) {
     check(kind === 'packages' || kind === 'tools', 'invalid publisher kind');
     for (const file of (await head.directory(`publishers/${kind}`)).keys()) {
-      check(file.endsWith('.toml') && namePattern.test(file.slice(0, -5)), 'invalid publisher name');
+      const name = file.slice(0, -5);
+      check(file.endsWith('.toml') && namePattern.test(name), 'invalid publisher name');
       const rule = registration(await head.file(`publishers/${kind}/${file}`), kind === 'tools');
+      claim(names, kind, name, rule);
       for (const key of rule.publish.keys) { fingerprints.add(key); }
     }
   }
@@ -29,10 +48,10 @@ async function review(head) {
     if (fingerprints.delete(fingerprint)) { await key.getSigningKey(); }
   }
   check(!fingerprints.size, 'missing public key');
-  return enabled;
+  return { enabled, names };
 }
 
-async function records(snapshot) {
+async function records(snapshot, names) {
   checkFormat(await snapshot.file('config.toml'));
   const entries = new Map();
   for (const kind of ['packages', 'tools']) {
@@ -41,7 +60,9 @@ async function records(snapshot) {
       const subject = `${kind}/${name}`;
       for (const leaf of (await snapshot.directory(subject)).keys()) {
         const path = `${subject}/${leaf}`;
-        entries.set(path, await snapshot.record(path));
+        const pin = await snapshot.record(path);
+        claim(names, kind, name, pin);
+        entries.set(path, pin);
       }
     }
   }
@@ -74,12 +95,12 @@ function requirePause(index) {
     'pause publication on the protected index first');
 }
 
-async function comparisonBase(head, base, entries, enabled) {
-  const previous = await records(base);
+async function comparisonBase(head, base, entries, { enabled, names }) {
+  const previous = await records(base, names);
   const wasEnabled = Boolean(await base.entry('publish.toml'));
   if (enabled || wasEnabled) {
     const index = protectedIndex(head.repo);
-    const live = await records(index);
+    const live = await records(index, names);
     checkHistory(live, previous);
     const changed = !matchesTree(head, base, catalogPaths);
     if (!wasEnabled) { check(!changed, 'activate separately from catalog changes'); }
@@ -113,12 +134,12 @@ async function release(source, gitUrl, directory, catalog) {
 
 export async function audit(repo, ref, fetch = withSource) {
   const head = new Checkout(repo, 'HEAD');
-  const enabled = await review(head);
-  const snapshot = !ref && enabled ? protectedIndex(repo) : head;
-  const entries = await records(snapshot);
-  const previous = ref ? await comparisonBase(head, new Checkout(repo, ref), entries, enabled) : null;
+  const policy = await review(head);
+  const snapshot = !ref && policy.enabled ? protectedIndex(repo) : head;
+  const entries = await records(snapshot, policy.names);
+  const previous = ref ? await comparisonBase(head, new Checkout(repo, ref), entries, policy) : null;
   if (previous) { checkHistory(entries, previous); }
-  if (!ref && enabled) { checkHistory(entries, await records(head)); }
+  if (!ref && policy.enabled) { checkHistory(entries, await records(head, policy.names)); }
   // Historical locks remain verifiable even after a dependency is withdrawn.
   const catalog = previous ? snapshot : {
     hasPackage: name => snapshot.hasPackage(name),
@@ -144,12 +165,14 @@ async function main() {
   if (add) {
     check(base === undefined && positionals.length === 2, 'expected --add URL COMMIT [--tool DIR]');
     const head = new Checkout('.', 'HEAD');
-    check(!await head.entry('publish.toml'), 'use signed publication');
-    await records(head);
+    const { enabled, names } = await review(head);
+    check(!enabled, 'use signed publication');
+    await records(head, names);
     const [url, rev] = positionals;
     const [path, pin] = await withSource(url, rev, source => release(source, url, tool === '.' ? '' : tool, head));
     check(!await head.entry(path), 'release already exists');
     const [kind, name] = path.split('/');
+    claim(names, kind, name, pin);
     for (const dir of [kind, `${kind}/${name}`]) {
       if (!lstatSync(dir, { throwIfNoEntry: false })) { mkdirSync(dir); }
       check(lstatSync(dir).isDirectory(), 'invalid release directory');

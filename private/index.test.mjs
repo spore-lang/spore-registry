@@ -175,19 +175,78 @@ await test('check every edge in a diamond, reject cycles and unused pins', async
   await assert.rejects(verify(), /unused/);
 });
 
+async function publisher() {
+  const keys = await generateKey({ type: 'ecc', curve: 'ed25519Legacy', userIDs: [{ name: 'Test' }], format: 'object' });
+  const key = keys.publicKey.getFingerprint().toUpperCase();
+  const rule = `repository="example/math"\nrepository-id=1\nowner-id=2\ntype="package"\n[publish]\nkeys=["${key}"]\n`;
+  const tool = rule.replace('type="package"', 'type="application"\ndirectory=""');
+  return { keys, rule, tool, publicPath: `maintainers/${key}.asc` };
+}
+
+await test('libraries and platforms share a namespace; tools and longer names remain independent', async t => {
+  const { repo, commit } = repository(t);
+  const { keys, rule, tool, publicPath } = await publisher();
+  const base = commit({ 'config.toml': 'format=1', [publicPath]: keys.publicKey.armor() });
+  commit({
+    'publishers/packages/foo-bar.toml': rule,
+    'publishers/tools/foo-bar.toml': tool,
+    'publishers/packages/foo-bar-extra.toml': rule,
+    'publishers/tools/foo_bar_extra.toml': tool,
+  });
+  assert.equal(await audit(repo, base), 0);
+  commit({ 'publishers/packages/foo_bar.toml': rule.replace('"package"', '"platform"') });
+  await assert.rejects(audit(repo, base), /packages\/foo_bar conflicts with packages\/foo-bar/);
+  commit({ 'publishers/packages/foo_bar.toml': null, 'publishers/tools/foo_bar.toml': tool });
+  await assert.rejects(audit(repo, base), /tools\/foo_bar conflicts with tools\/foo-bar/);
+});
+
+await test('a withdrawn release only on the protected index still holds its spelling after revocation', async t => {
+  const { repo, run, commit } = repository(t);
+  const { keys, rule, publicPath } = await publisher();
+  const file = 'publishers/packages/foo_bar.toml';
+  const base = commit({
+    'config.toml': 'format=1', 'publish.toml': policy, [publicPath]: keys.publicKey.armor(), [file]: rule,
+  });
+  run('switch', '-q', '-c', 'index');
+  commit({ 'packages/foo_bar/1.2.3.toml': render({ ...pin, yanked: true }) });
+  run('update-ref', 'refs/remotes/origin/index', commit({}, 'Pause publication'));
+  run('switch', '-q', 'main');
+  const revoked = commit({ [file]: null });
+  assert.equal(await audit(repo, base, assert.fail), 0);
+  commit({ 'publishers/packages/foo-bar.toml': rule });
+  for (const ref of [revoked, undefined]) {
+    await assert.rejects(audit(repo, ref, assert.fail), /packages\/foo_bar conflicts with packages\/foo-bar/);
+  }
+});
+
+await test('core names require the official organization and numeric owner, not just a prefix', async t => {
+  const { repo, commit } = repository(t);
+  const { keys, rule, tool, publicPath } = await publisher();
+  const base = commit({ 'config.toml': 'format=1', [publicPath]: keys.publicKey.armor() });
+  const file = 'publishers/packages/spore_lsp.toml';
+  const official = rule.replace('example/', 'spore-lang/').replace('owner-id=2', 'owner-id=272224556');
+  commit({ [file]: official, 'publishers/packages/spore-helper.toml': rule });
+  assert.equal(await audit(repo, base), 0);
+  commit({ [file]: rule.replace('example/', 'spore-lang/') });
+  await assert.rejects(audit(repo, base), /reserved name: packages\/spore_lsp/);
+  commit({ [file]: official.replace('spore-lang/', 'spore-lang-copy/') });
+  await assert.rejects(audit(repo, base), /reserved name: packages\/spore_lsp/);
+  commit({ [file]: null, 'publishers/tools/spx.toml': tool });
+  await assert.rejects(audit(repo, base), /reserved name: tools\/spx/);
+  commit({ 'publishers/tools/spx.toml': null, 'packages/std/1.2.3.toml': render(pin) });
+  await assert.rejects(audit(repo, base, assert.fail), /reserved name: packages\/std/);
+});
+
 await test('review requires a registered public key; local verification advances only the bare index', async t => {
   const { repo, run, commit } = repository(t);
   const source = repository(t);
   const rev = source.commit({ 'spore.toml': manifest, 'src/number.sp': 'pub fn number() -> Int { 1 }\n' });
-  const keys = await generateKey({ type: 'ecc', curve: 'ed25519Legacy', userIDs: [{ name: 'Test' }], format: 'object' });
-  const key = keys.publicKey.getFingerprint().toUpperCase();
-  const rule = `repository="example/math"\nrepository-id=1\nowner-id=2\ntype="package"\n[publish]\nkeys=["${key}"]\n`;
+  const { keys, rule, publicPath } = await publisher();
   for (const id of ['true', '1.0', '0', '18446744073709551616']) {
     assert.throws(() => registration(encode(rule.replace('owner-id=2', `owner-id=${id}`)), false));
   }
   const base = commit({ 'config.toml': 'format=1', 'publishers/packages/math.toml': rule });
   await assert.rejects(audit(repo, base), /missing public key/);
-  const publicPath = `maintainers/${key}.asc`;
   commit({ [publicPath]: keys.publicKey.armor().repeat(2) });
   await assert.rejects(audit(repo, base), /one public key/);
   commit({ [publicPath]: keys.publicKey.armor() });
