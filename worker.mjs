@@ -42,9 +42,18 @@ export default {
       return new Response(null, { status: 405 });
     }
     const [, id, oid] = match;
+    const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
     // Polling must not spend submission capacity. Changing the tag must not reset it.
-    const key = `${request.method}:${request.headers.get('CF-Connecting-IP') ?? 'unknown'}`;
-    if (!(await env.INGRESS.limit({ key })).success) {
+    if (!(await env.INGRESS.limit({ key: `${request.method}:${ip}` })).success) {
+      return receipt(oid, 'unavailable', 'Too many requests; retry later');
+    }
+    if (request.method === 'POST' && !(await env.POST_INGRESS.limit({ key: `POST:${ip}` })).success) {
+      return receipt(oid, 'unavailable', 'Too many requests; retry later');
+    }
+    // Bound aggregate per-location bursts and sustained traffic across IPs before RUNNER or DO.
+    const scope = `global:${request.method}`;
+    if (!(await env.GLOBAL_BURST.limit({ key: scope })).success ||
+        !(await env.GLOBAL_SUSTAINED.limit({ key: scope })).success) {
       return receipt(oid, 'unavailable', 'Too many requests; retry later');
     }
     if (request.method === 'POST') {

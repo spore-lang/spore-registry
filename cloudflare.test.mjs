@@ -9,6 +9,19 @@ await test('only the registry domain serves production and previews cannot bind 
   assert.deepEqual(worker.domains, ['registry.spore-lang.dev']);
   assert.equal(worker.workersDev, false);
   assert.equal(worker.previewUrls, false);
+  const limiters = [
+    worker.env.INGRESS,
+    worker.env.POST_INGRESS,
+    worker.env.GLOBAL_BURST,
+    worker.env.GLOBAL_SUSTAINED,
+  ];
+  for (const limiter of limiters) {
+    assert.equal(limiter.type, 'rate-limit');
+  }
+  assert.equal(new Set(limiters.map(l => l.namespace)).size, limiters.length);
+  assert.deepEqual(worker.env.POST_INGRESS.simple, { limit: 6, period: 60 });
+  assert.deepEqual(worker.env.GLOBAL_BURST.simple, { limit: 600, period: 10 });
+  assert.deepEqual(worker.env.GLOBAL_SUSTAINED.simple, { limit: 1500, period: 60 });
   assert.throws(() => config({ isPreview: true, mode: 'production' }), /Previews/);
 });
 

@@ -151,11 +151,15 @@ then exercises the built Worker and its SQLite alarm with a local stand-in for
 `spore-registry-runner`. No account, keys or live services are needed. A dry run
 cannot verify DNS, TLS, branch protection or the real runner.
 
-Reserve the two distinct rate-limit namespaces before deploying. The public
-`INGRESS` binding limits anonymous traffic before verification or receipt
-lookup (20 requests per 10 seconds per client IP, method and location,
-approximate). Polls do not use the POST allowance. Clients behind a shared
-address share this limit; it is not an identity or a global quota.
+Reserve distinct rate-limit namespaces before deploying. The public Worker
+applies per-location, approximate limits before verification or receipt lookup:
+`INGRESS` bounds short bursts (20 requests per 10 seconds per client IP and
+method), `POST_INGRESS` bounds sustained submissions per IP (6 POSTs per 60
+seconds, keeping a single IP from exhausting the private runner's per-location
+allowance), and `GLOBAL_BURST` / `GLOBAL_SUSTAINED` bound aggregate traffic
+across IPs per method (600 per 10 seconds and 1500 per 60 seconds). Polls do
+not use the POST allowance. Clients behind a shared address share the per-IP
+limits; none of these bindings is an identity or a strictly global quota.
 
 Verify the account and zone and provision the private service and writer.
 `RUNNER` binds to the Worker
