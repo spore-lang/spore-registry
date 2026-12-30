@@ -36,6 +36,7 @@ export function exact(value, fields) {
 }
 
 export function same(a, b) {
+  if (Array.isArray(a)) { return Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i])); }
   return a === b || (table(a) && exact(b, Object.keys(a)) && Object.keys(a).every(k => same(a[k], b[k])));
 }
 

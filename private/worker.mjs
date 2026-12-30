@@ -1,3 +1,4 @@
+import { archiveRoute, download, storeArchives } from './delivery.mjs';
 import { RateLimited, ref, registry, Snapshot } from './git.mjs';
 import { installationToken } from './github.mjs';
 import { authorize, checkTag, publisher, remoteTag, scope, signature, verifyRelease } from './publish.mjs';
@@ -27,6 +28,7 @@ async function processRequest(request, env, [, action, subject, release, tag]) {
   const source = new Snapshot(submission.rule.repository, signed.rev);
   const addition = await verifyRelease(submission, signed, index, source);
   if (addition) {
+    await storeArchives(env.ARCHIVES, addition.archives);
     await checkTag(submission);
     await append(env.WRITER_KEY, policy, index, addition);
   }
@@ -35,6 +37,11 @@ async function processRequest(request, env, [, action, subject, release, tag]) {
 export default {
   async fetch(request, env) {
     const { pathname, search } = new URL(request.url);
+    const archive = archiveRoute.exec(pathname);
+    if (archive && !search && (request.method === 'GET' || request.method === 'HEAD')) {
+      try { return await download(env.ARCHIVES, archive, request.method); }
+      catch { return new Response(null, { status: 503 }); }
+    }
     const match = route.exec(pathname);
     if (!match || search || request.method !== 'POST') { return new Response(null, { status: 404 }); }
     if (env.WRITES !== 'enabled' || !env.WRITER_KEY) { return new Response(null, { status: 503 }); }

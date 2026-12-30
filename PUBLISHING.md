@@ -6,8 +6,10 @@ it. Only the protected Git index publishes it. There is no tag discovery.
 
 ## Register once
 
-Review names, repository ownership, roles and public keys on `main`. For
-example, `publishers/packages/math.toml` could contain:
+Review names, repository ownership, roles and public keys on `main`.
+For [unified packages](TARGETS.md), register the allowed targets together
+under `publishers/packages/`. The single-role v1 registration for a library
+in `publishers/packages/math.toml` looks like this:
 
 ```toml
 repository = "example/math"
@@ -39,20 +41,20 @@ write access or put private material here.
 
 ### Name policy
 
-A short name belongs to a project, not to an account, repository URL or key.
-Libraries and platforms share `packages/`. Applications use `tools/`. The
-same name in the other namespace requires its own review and grants no
-publishing rights here. A tool cannot depend on a package of its own name,
-even transitively through its lock.
+A short name belongs to one project across libraries, platforms and tools.
+Only one registration may own it. A project adding a CLI to its library
+updates the same registration and publishes a [multi-target release](TARGETS.md).
+The CLI automatically uses the library from that release. Legacy v1 locks
+still exclude self-dependencies.
 
 Prefer lowercase `kebab-case` within the [index grammar](README.md#git-index-v1).
-Within each namespace, `foo-bar` and `foo_bar` conflict. Use the registered
+`foo-bar` and `foo_bar` conflict across all roles. Use the registered
 spelling literally in manifests, commands and signatures. `foo` does not
 reserve `foo-extra`.
 
 [CI](index.mjs) checks proposed registrations against each other and the
-catalog, including withdrawn versions on the protected `index`. In both
-namespaces `spore`, `sporec`, `sporex`, `sp`, `spc`, `spx`, `std`, `builtin`,
+catalog, including withdrawn versions on the protected `index`. The names
+`spore`, `sporec`, `sporex`, `sp`, `spc`, `spx`, `std`, `builtin`,
 `spore-registry` and `spore-lsp` are reserved for `spore-lang` (GitHub owner
 ID `272224556`). The same separator rule applies. Other `spore-` names need
 review for implied endorsement, not automatic rejection. The language team
@@ -64,9 +66,9 @@ usage example or test. Show control of the repository and identify the public
 signing key. Use the time the evidence became complete, not the time someone
 opened an issue, created a repository or pushed a tag. Reject placeholders,
 bulk reservations, typosquatting and impersonation. Check similar names and
-the other namespace, especially before giving an executable the name of an
-existing library. Compiler examples qualify only as independently useful,
-maintained projects, on the same terms as other applicants.
+all three catalog directories, including older tools and packages. Compiler
+examples qualify only as independently useful, maintained projects, on the
+same terms as other applicants.
 
 **Before the first indexed version**, protect the name for 30 days from the
 registration merge on `main`. Key rotation does not restart the clock. There
@@ -78,7 +80,7 @@ of the name. For example, with fresh refs:
 
 ```sh
 git log -1 --first-parent --no-renames --diff-filter=A --format='%cI %H' origin/main -- publishers/packages/math.toml
-git ls-tree -r --name-only origin/index -- packages/math
+git ls-tree -r --name-only origin/index -- packages/math tools/math releases/math
 ```
 
 **After any version is indexed**, the name stays with the project permanently,
@@ -96,9 +98,10 @@ contested, keep the existing claim until the dispute is resolved.
 
 ## Request a release
 
-Test, update `spore.toml` and commit. For tools commit the registry-only lock
-as well. Use Git, `gpg`, `curl` and the registered OpenPGP signing identity in
-a trusted source checkout. Point `origin` at the registered repository:
+These CLI commands cover v1 sources. Test, update `spore.toml` and commit.
+For tools commit the registry-only lock as well. Use Git, `gpg`, `curl` and
+the registered OpenPGP signing identity in a trusted source checkout. Point
+`origin` at the registered repository:
 
 ```sh
 spore publish --dry-run
@@ -135,10 +138,13 @@ document signatures for both the tag and the separate POST:
 spore-publish-v1
 registry https://github.com/spore-lang/spore-registry
 registration <SHA-256 of the exact registration TOML blob>
-source <v1 package or tool SHA-256>
+source <release SHA-256>
 ```
 
-Both digests are lowercase hex. See the [v1 framing](README.md#what-the-checksum-covers).
+Both digests are lowercase hex. Use the [v1 package or tool digest](README.md#what-the-checksum-covers)
+for a `type` registration. A `targets` registration signs the [aggregate
+release digest](TARGETS.md#digests) under `spore/packages/NAME/vVERSION`,
+including when the only target is a tool.
 The registry trusts neither the tagger string nor a forge verification badge.
 It verifies against only the reviewed public keys, checks the repository and
 owner IDs, then reads the signed commit's blobs without a checkout. It checks
@@ -160,7 +166,7 @@ object <OID>
 POST the detached ASCII-armored signature as `application/pgp-signature`
 (1–16384 bytes, with `Content-Length`) to
 `https://registry.spore-lang.dev/v1/publish/spore/packages/math/v1.2.3/<OID>`.
-Use the tool tag instead for tools. GET the same URL without a signature.
+Only legacy v1 tools use the `spore/tools/` tag. GET the same URL without a signature.
 Do not publish the submission signature in Git or logs.
 
 ## Receipts and verification
@@ -192,6 +198,29 @@ POST renews the budget. If the wait would exhaust it, the receipt becomes
 
 If the writer succeeded but the reply was lost, replay finds the same immutable
 record instead of appending again. A conflicting pin or a yank is never replaced.
+
+## Archive storage
+
+Before deploying either private Worker mode, bind `ARCHIVES` to the private
+R2 bucket `spore-registry-archives` in the service account. Keep bucket
+listing, public bucket endpoints and expiration rules disabled. The public
+Worker forwards only [digest-qualified GET and HEAD requests](TARGETS.md#download-one-target)
+to the private runner. Downloads share a rate-limit key separate from
+submission and polling. They require no GitHub access and continue during
+publication pauses.
+
+For a signed v2 release the runner constructs one archive per target from
+verified source blobs. After validating the signature, source digest and
+lock, it conditionally creates each object at its download path (without the
+leading slash). It checks the stored SHA-256 and byte count before requesting
+an index write. A retry can reuse identical objects. Storage failures are
+retryable and conflicting objects are never overwritten.
+
+The index commit publishes all targets together. R2 and Git have separate
+transactions. An interrupted attempt can leave unreferenced objects readable
+by exact digest and filename. A successful download alone cannot establish
+publication. Keep objects for withdrawn releases so existing locks can be
+restored. Never delete a referenced object during rollback.
 
 ## Public Worker
 
@@ -243,6 +272,12 @@ It never pushes. Public mode reads GitHub anonymously over HTTPS.
 node publish.mjs registry.git tools/calc 1.2.3 "$oid"          # verify only
 node publish.mjs registry.git tools/calc 1.2.3 "$oid" --apply  # append locally
 ```
+
+For a v2 request, use `packages/NAME` for every combination of targets.
+Verification alone writes no files. With `--apply` the local runner stages
+the same tarballs under `registry.git/v2/archives/<archive-sha256>/`
+before updating the index. This mirrors the public URL layout outside the
+Git tree and requires no cloud credentials.
 
 Each new record gets one commit recording the policy revision, tag object
 and signer. A local Git transaction checks both input refs and advances only
@@ -318,7 +353,7 @@ pnpm exec vp build private --config ./vite.config.ts --mode publish
 node --test private/cloudflare.integration.mjs
 ```
 
-Both private actions verify the detached proof and check the `index` checkpoint.
+Both private publication actions verify the detached proof and check the `index` checkpoint.
 A pause prevents new acceptance and writes; an already accepted receipt can
 exhaust its retries during a pause. Only `publish` reads the exact signed tag
 and pinned sources. Missing signature bytes, truncated trees, rate limits and
@@ -342,7 +377,7 @@ fields.
    checkpoints and one-way withdrawals. Protect `main` from direct writes by
    the App. Require [the policy gate](#changing-policy) on `main`.
 2. Seed `index` with the approved format-1 catalog, including yanks. Append
-   the same-tree pause and verify `config.toml`, `packages/` and `tools/`
+   the same-tree pause and verify `config.toml`, `packages/`, `tools/` and `releases/`
    against `main`. Deploy the reviewed builds with writes paused. Check the
    domain and service binding before enabling the private `publish` build.
 3. Review the public key, registrations and `publish.toml` together on `main`.
@@ -362,7 +397,7 @@ For transitions, stop writes and fetch the registry branches before running
 `node index.mjs --base origin/main` on the committed proposal. CI checks the
 base repository's `refs/remotes/origin/index` for a single-parent, same-tree
 `Pause publication` commit on active policy changes and transitions. It requires
-identical Git trees for `config.toml`, `packages/` and `tools/` at activation,
+identical Git trees for `config.toml`, `packages/`, `tools/` and `releases/` at activation,
 backfill and marker removal. A PR check alone cannot keep a branch paused after
 it runs. Require a trusted gate to hold that pause through merge and main CI;
 only then resume on the reviewed policy.

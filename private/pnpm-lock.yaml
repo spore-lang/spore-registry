@@ -8,6 +8,12 @@ importers:
 
   .:
     dependencies:
+      fflate:
+        specifier: 0.8.4
+        version: 0.8.4
+      modern-tar:
+        specifier: 0.8.7
+        version: 0.8.7
       openpgp:
         specifier: 6.3.3
         version: 6.3.3
@@ -19,6 +25,13 @@ packages:
 
   eckey-utils@0.7.14:
     resolution: {integrity: sha512-s/mENS+mMnJjDSydy0muBQQHMTWJ1nPe8EiphANZrf+lv/1u35aP9WvWHTWqCBJ21blNIurGF7UoLjtaOpoCFw==}
+
+  fflate@0.8.4:
+    resolution: {integrity: sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==}
+
+  modern-tar@0.8.7:
+    resolution: {integrity: sha512-q17gyzLiCw2wf/Rcl5c3EA5ynB2hOHb5+qMpbaILOQBaTiBx9bumfXC5sMk0wQrVoLtlBhW77dJTnLArlczsGg==}
+    engines: {node: '>=18.0.0'}
 
   openpgp@6.3.3:
     resolution: {integrity: sha512-W0foQI+Zb7/TCy7Z50gqZejYe3oJkiZJ9OSV4ImuRT8MmoKOJhtAMvRm6w9STlyYluLiuezG7+0Qdqbcmmx7ig==}
@@ -36,6 +49,10 @@ packages:
 snapshots:
 
   eckey-utils@0.7.14: {}
+
+  fflate@0.8.4: {}
+
+  modern-tar@0.8.7: {}
 
   openpgp@6.3.3:
     dependencies:

@@ -274,3 +274,24 @@ await test('an explicit retry can resume after outage, but not undo a rejection'
   assert.deepEqual(await request('proof'), rejected);
   assert.equal(alarms.length, 2);
 });
+
+await test('GET and HEAD share an archive budget and forward no caller credentials or receipt traffic', async () => {
+  const path = '/v2/archives/' + 'f'.repeat(64) + '/basic-cli-0.0.1-alpha.3-platform.tar.gz';
+  const budgets = [];
+  const calls = [];
+  const env = {
+    INGRESS: { limit({ key }) { budgets.push(key); return { success: budgets.length < 3 }; } },
+    GLOBAL_BURST: { limit: allow }, GLOBAL_SUSTAINED: { limit: allow },
+    RUNNER: { fetch(target, init) { calls.push([target, init]); return new Response(null); } },
+  };
+  const request = (method, suffix = '') => worker.fetch(new Request('https://registry.example' + path + suffix, {
+    method, headers: { Authorization: 'sensitive', 'CF-Connecting-IP': '192.0.2.1' },
+  }), env);
+  assert.equal((await request('POST')).status, 405);
+  assert.equal((await request('GET', '?url=elsewhere')).status, 404);
+  assert.equal((await request('GET')).status, 200);
+  assert.equal((await request('HEAD')).status, 200);
+  assert.equal((await request('GET')).status, 429);
+  assert.equal(new Set(budgets).size, 1);
+  assert.deepEqual(calls, ['GET', 'HEAD'].map(method => ['https://runner' + path, { method }]));
+});

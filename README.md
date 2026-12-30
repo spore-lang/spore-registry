@@ -2,8 +2,9 @@
 
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
 Until [signed publication](PUBLISHING.md) is enabled, a release is published
-when its reviewed record lands on `main`. Source stays in the package's Git
-repository. Resolving packages needs only Git, not the submission service.
+when its reviewed record lands on `main`. Git holds the index and upstream
+source history. V1 readers fetch source from Git. The [v2 delivery protocol](TARGETS.md#download-one-target)
+provides a separate `.tar.gz` source archive for each target.
 
 ## Find and use a package
 
@@ -12,9 +13,14 @@ one active version per kind and name, or `spore search cli --json` to inspect
 sources and dependencies without downloading the packages.
 
 `spore add` selects libraries and platforms. `spore install` and `spx` select
-tools. The `semver` tool does not claim the library name `semver`. Check the
-kind and source even when names match. An empty search does not mean a name
-is free: unpublished registrations and withdrawn versions are not listed.
+tools. Each name belongs to [one project](PUBLISHING.md#name-policy) across
+all three roles. Check the requested role and source. Search omits unpublished
+registrations and withdrawn releases, which can still hold a name.
+
+The registry verifier also supports [one package with multiple targets](TARGETS.md).
+The `volvox` example there covers a portable library and a same-name CLI.
+Alpha.4 clients read the v1 records below. They cannot publish or consume
+the new `releases/` records.
 
 To see **all** versions in a fresh clone, run
 `git ls-tree --name-only origin/main:packages/basic-cli` before activation.
@@ -175,7 +181,7 @@ pnpm --dir private install --frozen-lockfile --ignore-scripts
 node --test worker.test.mjs private/*.test.mjs
 ```
 
-Until activation, submit each version by pull request:
+Before activation, the legacy v1 workflow accepts each version by pull request:
 
 ```sh
 node index.mjs --add https://github.com/OWNER/REPO FULL_COMMIT_ID
