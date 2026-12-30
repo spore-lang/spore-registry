@@ -41,7 +41,9 @@ export async function rehearse(repo, subject, release, tag, { 'local-source': lo
   const request = await publisher(policy, subject, release, tag, local ? 'local' : scope);
   const signed = local ? localTag(local, request) : await remoteTag(request);
   const source = local ? new Checkout(local, signed.rev) : new Snapshot(request.rule.repository, signed.rev);
-  const addition = await verifyRelease(request, signed, index, source);
+  // Offline fixtures must contain the historical commits of any v1 dependencies.
+  const load = local ? pin => new Checkout(local, pin.rev) : undefined;
+  const addition = await verifyRelease(request, signed, index, source, load);
   if (!addition) { return 'published'; }
   if (!apply) { return 'verified'; }
   if (!local) { await checkTag(request); }

@@ -3,11 +3,13 @@ import { parseArgs } from 'node:util';
 import { checkFormat, describe, registration } from './private/catalog.mjs';
 import { Checkout, git, resolve, withSource } from './private/checkout.mjs';
 import { checkScope, publicKey, scope } from './private/publish.mjs';
-import { namePattern, releasePath, render, repository } from './private/record.mjs';
+import { kinds, namePattern } from './private/manifest.mjs';
+import { describeTargets, legacyKind, legacyRole, targetCatalog } from './private/targets.mjs';
+import { catalogs, releasePath, render, repository } from './private/record.mjs';
 import { requireValid as check, same, toml } from './private/validation.mjs';
 
 const resetBase = 'b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad';
-const catalogPaths = ['config.toml', 'packages', 'tools'];
+const catalogPaths = ['config.toml', ...catalogs];
 const policyPaths = ['publish.toml', 'publishers', 'maintainers'];
 const reserved = new Set(['spore', 'sporec', 'sporex', 'sp', 'spc', 'spx', 'std', 'builtin', 'spore-registry', 'spore-lsp']);
 
@@ -20,10 +22,22 @@ function claim(names, kind, name, source) {
       : source['owner-id'] === 272_224_556n && source.repository.startsWith('spore-lang/');
     check(official, `reserved name: ${kind}/${name}`);
   }
-  const key = `${kind}/${spelling}`;
-  const prior = names.get(key);
-  check(!prior || prior === name, `${kind}/${name} conflicts with ${kind}/${prior}`);
-  names.set(key, name);
+  const subject = `${kind}/${name}`;
+  const prior = names.get(spelling) ?? { name, subject };
+  // A reviewed upgrade can inherit a single legacy history, never two owners.
+  const conflict = `${subject} conflicts with ${prior.subject}`;
+  check(prior.name === name, conflict);
+  if (!source.git) {
+    check(!prior.registration, conflict);
+    prior.registration = source.targets ? 'unified' : kind;
+  }
+  if (!source.targets) {
+    check(!prior.legacy || prior.legacy === kind, conflict);
+    prior.legacy = kind;
+  } else if (source.git) {
+    check(!prior.registration || prior.registration === 'unified', conflict);
+  }
+  names.set(spelling, prior);
 }
 
 async function review(head) {
@@ -54,13 +68,17 @@ async function review(head) {
 async function records(snapshot, names) {
   checkFormat(await snapshot.file('config.toml'));
   const entries = new Map();
-  for (const kind of ['packages', 'tools']) {
+  const versions = new Set();
+  for (const kind of catalogs) {
     for (const name of (await snapshot.directory(kind)).keys()) {
       check(namePattern.test(name), 'invalid package name');
       const subject = `${kind}/${name}`;
       for (const leaf of (await snapshot.directory(subject)).keys()) {
         const path = `${subject}/${leaf}`;
         const pin = await snapshot.record(path);
+        const id = name + '/' + leaf;
+        check(!versions.has(id), 'duplicate release: ' + path);
+        versions.add(id);
         claim(names, kind, name, pin);
         entries.set(path, pin);
       }
@@ -125,11 +143,12 @@ async function release(source, gitUrl, directory, catalog) {
   const tool = directory !== undefined;
   const rule = { repository: repository(gitUrl, source.commit), directory, type: tool ? 'application' : 'package' };
   const files = await source.sources(rule);
-  const { name, version, type } = toml(files.get('spore.toml')).package;
+  const manifest = toml(files.get('spore.toml'));
+  const { name, version, type } = manifest.package;
   check(tool === (type === 'application'), 'unexpected package type');
   rule.type = type;
   const pin = await describe(files, rule, name, version, source.commit, catalog);
-  return [releasePath(`${tool ? 'tools' : 'packages'}/${name}`, pin), pin];
+  return [releasePath(`${tool ? 'tools' : 'packages'}/${name}`, pin), pin, manifest];
 }
 
 export async function audit(repo, ref, fetch = withSource) {
@@ -148,12 +167,27 @@ export async function audit(repo, ref, fetch = withSource) {
       return entry && { ...entry, yanked: false };
     },
   };
+  // Legacy records precede unified releases. Historical verification cannot
+  // depend on whether a publisher is still authorized today.
+  const roles = new Map();
+  const targets = targetCatalog(snapshot, (dep, pin) => previous
+    ? fetch(pin.git, pin.rev, source => legacyKind(source, dep, pin))
+    : roles.get(pin.sha256), path => catalog.record(path));
   for (const [path, entry] of entries) {
     if (previous?.has(path)) { continue; }
     const { yanked, ...expected } = entry;
     check(!previous || !yanked, `new release is already yanked: ${path}`);
-    const [actual, pin] = await fetch(entry.git, entry.rev, source => release(source, entry.git, entry.directory, catalog));
-    check(actual === path && same(pin, { dependencies: {}, ...expected }), `metadata does not match source: ${path}`);
+    if (entry.targets) {
+      const rule = { repository: repository(entry.git, entry.rev), targets: kinds };
+      const pin = await fetch(entry.git, entry.rev, source =>
+        describeTargets(source, rule, path.split('/')[1], entry.version, targets));
+      check(same(pin, expected), `metadata does not match source: ${path}`);
+    } else {
+      const [actual, pin, manifest] = await fetch(entry.git, entry.rev, source =>
+        release(source, entry.git, entry.directory, catalog));
+      check(actual === path && same(pin, { dependencies: {}, ...expected }), `metadata does not match source: ${path}`);
+      if (!previous && pin.directory === undefined) { roles.set(pin.sha256, legacyRole(manifest)); }
+    }
   }
   return entries.size;
 }
@@ -170,8 +204,8 @@ async function main() {
     await records(head, names);
     const [url, rev] = positionals;
     const [path, pin] = await withSource(url, rev, source => release(source, url, tool === '.' ? '' : tool, head));
-    check(!await head.entry(path), 'release already exists');
     const [kind, name] = path.split('/');
+    await head.requireUnpublished(name, pin.version);
     claim(names, kind, name, pin);
     for (const dir of [kind, `${kind}/${name}`]) {
       if (!lstatSync(dir, { throwIfNoEntry: false })) { mkdirSync(dir); }

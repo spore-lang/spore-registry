@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import { describe, locks, registration } from './catalog.mjs';
 import { Checkout, git, resolve } from './checkout.mjs';
 import { scope } from './publish.mjs';
 import { parseRecord, render } from './record.mjs';
+import { describeTargets, legacyKind, targetCatalog } from './targets.mjs';
 import { encode } from './validation.mjs';
 
 const path = 'packages/math/1.2.3.toml';
@@ -183,21 +184,38 @@ async function publisher() {
   return { keys, rule, tool, publicPath: `maintainers/${key}.asc` };
 }
 
-await test('libraries and platforms share a namespace; tools and longer names remain independent', async t => {
+await test('registration reserves one spelling across libraries, tools and platforms', async t => {
   const { repo, commit } = repository(t);
   const { keys, rule, tool, publicPath } = await publisher();
   const base = commit({ 'config.toml': 'format=1', [publicPath]: keys.publicKey.armor() });
-  commit({
-    'publishers/packages/foo-bar.toml': rule,
-    'publishers/tools/foo-bar.toml': tool,
-    'publishers/packages/foo-bar-extra.toml': rule,
-    'publishers/tools/foo_bar_extra.toml': tool,
-  });
+  commit({ 'publishers/packages/foo-bar.toml': rule, 'publishers/tools/foo-bar-extra.toml': tool });
   assert.equal(await audit(repo, base), 0);
-  commit({ 'publishers/packages/foo_bar.toml': rule.replace('"package"', '"platform"') });
+  commit({ 'publishers/tools/foo-bar.toml': tool });
+  await assert.rejects(audit(repo, base), /conflicts/);
+  commit({ 'publishers/tools/foo-bar.toml': null, 'publishers/tools/foo_bar.toml': tool });
+  await assert.rejects(audit(repo, base), /conflicts/);
+  commit({ 'publishers/tools/foo_bar.toml': null,
+    'publishers/packages/foo_bar.toml': rule.replace('"package"', '"platform"') });
   await assert.rejects(audit(repo, base), /packages\/foo_bar conflicts with packages\/foo-bar/);
-  commit({ 'publishers/packages/foo_bar.toml': null, 'publishers/tools/foo_bar.toml': tool });
-  await assert.rejects(audit(repo, base), /tools\/foo_bar conflicts with tools\/foo-bar/);
+});
+
+await test('one reviewed upgrade retains legacy tool history and excludes a second registration', async t => {
+  const { repo, commit } = repository(t);
+  const { keys, rule, tool, publicPath } = await publisher();
+  const next = rule.replace('type="package"', 'targets=["library","tool"]');
+  const owner = 'publishers/packages/math.toml', prior = 'publishers/tools/math.toml';
+  const base = commit({ 'config.toml': 'format=1', [publicPath]: keys.publicKey.armor(), [prior]: tool,
+    'tools/math/1.2.3.toml': render({ ...pin, directory: '', yanked: true }) });
+  commit({ [owner]: next });
+  await assert.rejects(audit(repo, base, assert.fail), /conflicts/);
+  commit({ [prior]: null });
+  assert.equal(await audit(repo, base, assert.fail), 1);
+  commit({ [owner]: rule });
+  await assert.rejects(audit(repo, base, assert.fail), /conflicts/);
+  for (const bad of ['[]', '["library","library"]', '["app"]']) {
+    assert.throws(() => registration(encode(next.replace('["library","tool"]', bad)), false), /invalid registered targets/);
+  }
+  assert.throws(() => registration(encode(next), true), /invalid registered targets/);
 });
 
 await test('a withdrawn release only on the protected index still holds its spelling after revocation', async t => {
@@ -237,6 +255,17 @@ await test('core names require the official organization and numeric owner, not 
   await assert.rejects(audit(repo, base, assert.fail), /reserved name: packages\/std/);
 });
 
+async function signTag(source, rev, keys, rule, tag, sha256) {
+  const digest = createHash('sha256').update(rule).digest('hex');
+  const payload = `object ${rev}\ntype commit\ntag ${tag}\ntagger Test <test@example.org> 1700000000 +0000\n\n` +
+    `spore-publish-v1\nregistry local\nregistration ${digest}\nsource ${sha256}\n`;
+  const message = await createMessage({ binary: encode(payload) });
+  const signature = await sign({ message, signingKeys: keys.privateKey, detached: true });
+  const id = git(source.repo, ['hash-object', '-t', 'tag', '-w', '--stdin'], payload + signature).toString().trim();
+  source.run('update-ref', `refs/tags/${tag}`, id);
+  return id;
+}
+
 await test('review requires a registered public key; local verification advances only the bare index', async t => {
   const { repo, run, commit } = repository(t);
   const source = repository(t);
@@ -256,14 +285,7 @@ await test('review requires a registered public key; local verification advances
   run('branch', 'index');
   run('config', 'core.bare', 'true');
   const bare = join(repo, '.git');
-  const tag = 'spore/packages/math/v1.2.3';
-  const digest = createHash('sha256').update(rule).digest('hex');
-  const payload = `object ${rev}\ntype commit\ntag ${tag}\ntagger Test <test@example.org> 1700000000 +0000\n\n` +
-    `spore-publish-v1\nregistry local\nregistration ${digest}\nsource ${checksum}\n`;
-  const message = await createMessage({ binary: encode(payload) });
-  const signature = await sign({ message, signingKeys: keys.privateKey, detached: true });
-  const id = git(source.repo, ['hash-object', '-t', 'tag', '-w', '--stdin'], payload + signature).toString().trim();
-  source.run('update-ref', `refs/tags/${tag}`, id);
+  const id = await signTag(source, rev, keys, rule, 'spore/packages/math/v1.2.3', checksum);
   const publish = apply => rehearse(bare, 'packages/math', '1.2.3', id, { 'local-source': source.repo, apply });
   assert.equal(await publish(false), 'verified');
   assert.equal(resolve(bare, 'index'), main);
@@ -274,4 +296,56 @@ await test('review requires a registered public key; local verification advances
   assert.equal(resolve(bare, 'main'), main);
   const record = await new Checkout(bare, 'index').record(path);
   assert.deepEqual({ ...record }, { ...pin, rev });
+});
+
+const read = name => readFileSync(new URL('./fixtures/volvox/' + name, import.meta.url), 'utf8');
+
+await test('signed v2 releases survive a v1 dependency withdrawal and remain immutable in full review', async t => {
+  const source = repository(t);
+  const pf = { repository: 'example/basic-cli', type: 'platform' };
+  const legacy = source.commit({
+    'spore.toml': '[package]\nname="basic-cli"\nversion="0.0.1-alpha.3"\ntype="platform"\n' +
+      '[platform]\ncontract-module="bridge"\nhost-module="native"\nadapter-function="connect"\n' +
+      'target="console-v1"\nexposes=["cli"]\n',
+    'src/bridge.sp': '# contract\n', 'src/native.sp': '# host\n', 'src/cli.sp': '# api\n',
+  });
+  const modules = await new Checkout(source.repo, legacy).sources(pf);
+  const cli = await describe(modules, pf, 'basic-cli', '0.0.1-alpha.3', legacy);
+  const rev = source.commit({
+    'src/bridge.sp': null, 'src/native.sp': null, 'src/cli.sp': null,
+    'spore.toml': read('spore.toml'), 'src/volvox.sp': read('src/volvox.sp'), 'cli/main.sp': read('cli/main.sp'),
+    'spore.lock': read('spore.lock').replace(/v1:sha256:\w+/, 'v1:sha256:' + cli.sha256),
+  });
+  const { keys, rule, publicPath } = await publisher();
+  const auth = rule.replace('example/math', 'example/volvox').replace('type="package"', 'targets=["library","tool"]');
+  const pfPath = 'packages/basic-cli/0.0.1-alpha.3.toml';
+  const { repo, commit } = repository(t);
+  const initial = { 'config.toml': 'format=1', [pfPath]: render(cli), [publicPath]: keys.publicKey.armor(),
+    'publishers/packages/volvox.toml': auth };
+  const base = commit(initial);
+  const catalog = targetCatalog(new Checkout(repo, base), (name, pin) =>
+    legacyKind(new Checkout(source.repo, pin.rev), name, pin));
+  const result = await describeTargets(new Checkout(source.repo, rev), registration(encode(auth), false),
+    'volvox', '1.0.0', catalog);
+  const id = await signTag(source, rev, keys, auth, 'spore/packages/volvox/v1.0.0', result.sha256);
+  const offline = repository(t);
+  offline.commit({ ...initial, 'publish.toml': 'format=1\nregistry="local"\n' });
+  offline.run('branch', 'index');
+  offline.run('config', 'core.bare', 'true');
+  const bare = join(offline.repo, '.git');
+  await rehearse(bare, 'packages/volvox', '1.0.0', id, { 'local-source': source.repo, apply: true });
+  const record = 'releases/volvox/1.0.0.toml';
+  const text = git(bare, ['show', 'index:' + record]).toString();
+  assert.equal(text, render(result));
+  const fetch = (_, sha, verify) => verify(new Checkout(source.repo, sha));
+  const published = commit({ [record]: text });
+  assert.equal(await audit(repo, base, fetch), 2);
+  commit({ [pfPath]: render({ ...cli, yanked: true }) });
+  assert.equal(await audit(repo, undefined, fetch), 2);
+  await assert.rejects(audit(repo, base, fetch), /invalid legacy/);
+  commit({ [record]: text.replace(result.targets.library.sha256, 'f'.repeat(64)) });
+  await assert.rejects(audit(repo, published, assert.fail), /immutable/);
+  await assert.rejects(audit(repo, undefined, fetch), /metadata/);
+  commit({ [record]: text, 'tools/volvox/1.0.0.toml': render({ ...pin, version: '1.0.0', directory: '' }) });
+  await assert.rejects(audit(repo, published, assert.fail), /duplicate release/);
 });

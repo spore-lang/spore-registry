@@ -1,0 +1,11 @@
+format = 2
+
+[roots.library.packages]
+
+[roots.tool.packages.volvox]
+version = "1.0.0"
+library = "sha256:123b06e16dcc4995c4ff71808c5de3a3caf099c6de7ae7fc114d54ef761e4bee"
+
+[roots.tool.packages.basic-cli]
+version = "0.0.1-alpha.3"
+platform = "spore-package-v1:sha256:d9e75a2be04a719e558bad6acfb6c2c3530c35ea363906bc36074cbb8f0048eb"

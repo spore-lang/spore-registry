@@ -1,0 +1,11 @@
+[package]
+name = "volvox"
+version = "1.0.0"
+
+[library]
+path = "src"
+exposes = ["volvox"]
+
+[tool]
+entry = "cli/main.sp"
+platform = { name = "basic-cli", version = "=0.0.1-alpha.3" }
