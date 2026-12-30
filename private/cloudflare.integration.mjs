@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createTestServer } from '@cloudflare/test-server';
 import { bindings } from 'cf/config';
+import publicConfig from '../cloudflare.config.ts';
 import config from './cloudflare.config.ts';
+
+const rate = limiter => limiter.simple.limit / limiter.simple.period;
 
 await test('private, paused without credentials by default, no previews', () => {
   for (const mode of ['production', 'publish']) {
@@ -15,6 +18,14 @@ await test('private, paused without credentials by default, no previews', () => 
     if (mode === 'publish') {
       assert.deepEqual(worker.env.WRITER_KEY, bindings.secret());
       assert.equal(worker.env.REQUESTS.type, 'rate-limit');
+      const { worker: edge } = publicConfig({ isPreview: false, mode: 'production' });
+      const namespaces = [
+        edge.env.INGRESS, edge.env.POST_INGRESS, edge.env.GLOBAL_BURST, edge.env.GLOBAL_SUSTAINED,
+        worker.env.REQUESTS,
+      ].map(l => l.namespace);
+      assert.equal(new Set(namespaces).size, namespaces.length);
+      // One IP must not be able to exhaust the private runner's shared per-location allowance.
+      assert.ok(rate(edge.env.POST_INGRESS) < rate(worker.env.REQUESTS));
     } else {
       assert.deepEqual(worker.env, { WRITES: bindings.text('paused') });
     }

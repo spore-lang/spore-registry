@@ -8,8 +8,15 @@ const url = `https://registry.example/v1/publish/${id}`;
 const ok = () => new Response(null, { status: 204 });
 const reject = () => Response.json({ message: 'tag moved' }, { status: 422 });
 const limited = seconds => new Response(null, { status: 429, headers: { 'Retry-After': String(seconds) } });
+const allow = () => ({ success: true });
 
-function fixture(publish, limit = () => ({ success: true })) {
+function fixture(publish, limits = {}) {
+  const {
+    ingress = typeof limits === 'function' ? limits : allow,
+    postIngress = allow,
+    globalBurst = allow,
+    globalSustained = allow,
+  } = typeof limits === 'function' ? {} : limits;
   const data = new Map();
   const alarms = [];
   const storage = {
@@ -20,7 +27,10 @@ function fixture(publish, limit = () => ({ success: true })) {
     sync: async () => {},
   };
   const env = {
-    INGRESS: { limit },
+    INGRESS: { limit: ingress },
+    POST_INGRESS: { limit: postIngress },
+    GLOBAL_BURST: { limit: globalBurst },
+    GLOBAL_SUSTAINED: { limit: globalSustained },
     RUNNER: { async fetch(target, init) {
       const body = new TextDecoder().decode(init.body);
       if (target === `https://runner/authorize/${id}`) {
@@ -86,6 +96,57 @@ await test('throttling applies across tags without denying queries for an accept
   assert.equal(reply.status, 'unavailable');
   assert.equal((await request('proof', '192.0.2.2'))[0], 202);
   assert.equal(alarms.length, 1);
+});
+
+await test('per-IP POST throttling blocks before spending aggregate capacity or calling runner', async () => {
+  const postKeys = new Set();
+  const globalCalls = [];
+  const { request, alarms } = fixture(ok, {
+    postIngress: ({ key }) => {
+      const success = !postKeys.has(key);
+      postKeys.add(key);
+      return { success };
+    },
+    globalBurst: ({ key }) => {
+      globalCalls.push(key);
+      return { success: true };
+    },
+  });
+  assert.equal((await request('proof', '192.0.2.1'))[0], 202);
+  // A throttled invalid proof must return 503 before touching aggregate capacity or runner (which would return 422).
+  const [code, reply] = await request('invalid', '192.0.2.1');
+  assert.equal(code, 503);
+  assert.equal(reply.status, 'unavailable');
+  assert.deepEqual(globalCalls, ['global:POST']);
+  // GET polling from the same IP and POSTs from another IP still succeed.
+  assert.equal((await request(undefined, '192.0.2.1'))[0], 202);
+  assert.equal((await request('proof', '192.0.2.2'))[0], 202);
+  assert.equal(alarms.length, 1);
+});
+
+await test('aggregate burst and sustained limits throttle across IPs without mixing GET and POST', async () => {
+  const burstCounts = new Map();
+  const sustainedCounts = new Map();
+  const { request } = fixture(ok, {
+    globalBurst: ({ key }) => {
+      const n = (burstCounts.get(key) ?? 0) + 1;
+      burstCounts.set(key, n);
+      return { success: n <= 2 };
+    },
+    globalSustained: ({ key }) => {
+      const n = (sustainedCounts.get(key) ?? 0) + 1;
+      sustainedCounts.set(key, n);
+      return { success: n <= 1 };
+    },
+  });
+  // First GET succeeds; second GET from a different IP hits sustained limit.
+  assert.equal((await request(undefined, '192.0.2.1'))[0], 404);
+  assert.equal((await request(undefined, '192.0.2.2'))[0], 503);
+  // Third GET hits burst limit without invoking sustained limiter again.
+  assert.equal((await request(undefined, '192.0.2.3'))[0], 503);
+  assert.equal(sustainedCounts.get('global:GET'), 2);
+  // Exhausting GET aggregate budget does not deny POST.
+  assert.equal((await request('proof', '192.0.2.4'))[0], 202);
 });
 
 await test('lost response and duplicate submission resume one job; retries stop at completion', async () => {

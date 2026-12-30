@@ -4,11 +4,28 @@ import { setTimeout } from 'node:timers/promises';
 import { createTestServer } from '@cloudflare/test-server';
 import config from './cloudflare.config.ts';
 
+const rate = limiter => limiter.simple.limit / limiter.simple.period;
+
 await test('only the registry domain serves production and previews cannot bind the runner', () => {
   const { worker } = config({ isPreview: false, mode: 'production' });
   assert.deepEqual(worker.domains, ['registry.spore-lang.dev']);
   assert.equal(worker.workersDev, false);
   assert.equal(worker.previewUrls, false);
+  const limiters = [
+    worker.env.INGRESS,
+    worker.env.POST_INGRESS,
+    worker.env.GLOBAL_BURST,
+    worker.env.GLOBAL_SUSTAINED,
+  ];
+  for (const limiter of limiters) {
+    assert.equal(limiter.type, 'rate-limit');
+  }
+  assert.equal(new Set(limiters.map(l => l.namespace)).size, limiters.length);
+  // Sustained windows must be longer and strictly tighter in average RPS than burst windows.
+  assert.ok(worker.env.POST_INGRESS.simple.period > worker.env.INGRESS.simple.period);
+  assert.ok(rate(worker.env.POST_INGRESS) < rate(worker.env.INGRESS));
+  assert.ok(worker.env.GLOBAL_SUSTAINED.simple.period > worker.env.GLOBAL_BURST.simple.period);
+  assert.ok(rate(worker.env.GLOBAL_SUSTAINED) < rate(worker.env.GLOBAL_BURST));
   assert.throws(() => config({ isPreview: true, mode: 'production' }), /Previews/);
 });
 
