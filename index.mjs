@@ -1,16 +1,16 @@
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { checkFormat, describe, registration } from './private/catalog.mjs';
+import { checkFormat, describe, maintainer, registration } from './private/catalog.mjs';
 import { Checkout, git, resolve, withSource } from './private/checkout.mjs';
-import { checkScope, publicKey, scope } from './private/publish.mjs';
+import { checkScope, publicKey, scope, verifyMaintainer } from './private/publish.mjs';
 import { kinds, namePattern } from './private/manifest.mjs';
 import { describeTargets, legacyKind, legacyRole, targetCatalog } from './private/targets.mjs';
 import { catalogs, releasePath, render, repository } from './private/record.mjs';
-import { requireValid as check, same, toml } from './private/validation.mjs';
+import { decode, requireValid as check, same, toml } from './private/validation.mjs';
 
 const resetBase = 'b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad';
 const catalogPaths = ['config.toml', ...catalogs];
-const policyPaths = ['publish.toml', 'publishers', 'maintainers'];
+export const policyPaths = ['publish.toml', 'publishers', 'maintainers'];
 const reserved = new Set(['spore', 'sporec', 'sporex', 'sp', 'spc', 'spx', 'std', 'builtin', 'spore-registry', 'spore-lsp']);
 
 // Fold separators for conflicts only, never for lookups, signed subjects or pins.
@@ -40,10 +40,11 @@ function claim(names, kind, name, source) {
   names.set(spelling, prior);
 }
 
-async function review(head) {
+async function review(head, base = null) {
   const enabled = Boolean(await head.entry('publish.toml'));
   if (enabled) { checkScope(await head.file('publish.toml'), scope); }
   const names = new Map();
+  const rules = [];
   const fingerprints = new Set();
   for (const kind of (await head.directory('publishers')).keys()) {
     check(kind === 'packages' || kind === 'tools', 'invalid publisher kind');
@@ -52,20 +53,50 @@ async function review(head) {
       check(file.endsWith('.toml') && namePattern.test(name), 'invalid publisher name');
       const rule = registration(await head.file(`publishers/${kind}/${file}`), kind === 'tools');
       claim(names, kind, name, rule);
+      rules.push({ subject: `${kind}/${name}`, rule });
       for (const key of rule.publish.keys) { fingerprints.add(key); }
     }
   }
+  const keys = new Map();
+  const metadata = new Map();
   for (const file of (await head.directory('maintainers')).keys()) {
-    check(/^[A-F0-9]{40}\.asc$/.test(file), 'invalid public key path');
-    const fingerprint = file.slice(0, -4);
-    const key = await publicKey(head, fingerprint);
-    if (fingerprints.delete(fingerprint)) { await key.getSigningKey(); }
+    const match = /^([A-F0-9]{40})\.(asc|toml)$/.exec(file);
+    check(match, 'invalid public key path');
+    const [, fingerprint, ext] = match;
+    if (ext === 'asc') { keys.set(fingerprint, await publicKey(head, fingerprint)); }
+    else { metadata.set(fingerprint, maintainer(await head.file(`maintainers/${file}`))); }
   }
-  check(!fingerprints.size, 'missing public key');
+  for (const [fingerprint, meta] of metadata) {
+    const key = keys.get(fingerprint);
+    check(key, 'missing public key for maintainer metadata');
+    await verifyMaintainer(key, fingerprint, meta, scope);
+  }
+  if (enabled && base) {
+    const existingKeys = await base.directory('maintainers');
+    for (const fingerprint of keys.keys()) {
+      if (!existingKeys.has(`${fingerprint}.asc`)) {
+        check(metadata.has(fingerprint), `new maintainer key requires metadata: ${fingerprint}`);
+      }
+    }
+  }
+  for (const fingerprint of fingerprints) {
+    const key = keys.get(fingerprint);
+    check(key, 'missing public key');
+    await key.getSigningKey();
+  }
+  for (const { subject, rule } of rules) {
+    for (const fingerprint of rule.publish.keys) {
+      const meta = metadata.get(fingerprint);
+      if (meta?.scope === 'organization') {
+        check(rule['owner-id'] === meta['owner-id'],
+          `organization signing key ${fingerprint} cannot authorize ${subject}`);
+      }
+    }
+  }
   return { enabled, names };
 }
 
-async function records(snapshot, names) {
+export async function records(snapshot, names = new Map()) {
   checkFormat(await snapshot.file('config.toml'));
   const entries = new Map();
   const versions = new Set();
@@ -95,9 +126,51 @@ export function checkHistory(entries, previous) {
   }
 }
 
-function matchesTree(a, b, paths) {
+export function matchesTree(a, b, paths) {
   const tree = snapshot => git(snapshot.repo, ['ls-tree', '-z', snapshot.commit, '--', ...paths]);
   return tree(a).equals(tree(b));
+}
+
+function treeEntries(snapshot, paths) {
+  const map = new Map();
+  for (const row of decode(git(snapshot.repo, ['ls-tree', '-rz', snapshot.commit, '--', ...paths])).split('\0')) {
+    if (!row) { continue; }
+    const tab = row.indexOf('\t');
+    map.set(row.slice(tab + 1), row.slice(0, tab));
+  }
+  return map;
+}
+
+export function isAdditivePolicy(head, base, live = new Map()) {
+  if (!matchesTree(head, base, ['publish.toml'])) { return false; }
+  const before = treeEntries(base, ['publishers', 'maintainers']);
+  const after = treeEntries(head, ['publishers', 'maintainers']);
+  for (const [path, entry] of before) {
+    if (after.get(path) !== entry) { return false; }
+  }
+  const existingNames = new Set([...live.keys()].map(path => path.split('/')[1].replaceAll('_', '-')));
+  for (const path of after.keys()) {
+    if (before.has(path) || !path.startsWith('publishers/')) { continue; }
+    const name = path.split('/')[2].slice(0, -5).replaceAll('_', '-');
+    if (existingNames.has(name)) { return false; }
+  }
+  return after.size > before.size;
+}
+
+export function indexCheckpoint(index) {
+  const show = git(index.repo, ['show', '-s', '--format=%P%n%T%n%B', index.commit]).toString().trimEnd();
+  const [parents, tree, ...bodyLines] = show.split('\n');
+  const body = bodyLines.join('\n');
+  const sameTree = /^[0-9a-f]{40}$/.test(parents) && resolve(index.repo, `${parents}^{tree}`) === tree;
+  if (sameTree && body === 'Pause publication') {
+    return { status: 'paused', policy: null, tree };
+  }
+  const policyLines = bodyLines.filter(line => line.startsWith('Policy:'));
+  const policy = policyLines[0]?.slice('Policy: '.length) ?? null;
+  if (policyLines.length === 1 && /^[0-9a-f]{40}$/.test(policy) && policyLines[0] === `Policy: ${policy}`) {
+    return { status: 'active', policy, tree };
+  }
+  return { status: 'uninitialized', policy: null, tree };
 }
 
 function protectedIndex(repo) {
@@ -107,10 +180,7 @@ function protectedIndex(repo) {
 }
 
 function requirePause(index) {
-  const show = git(index.repo, ['show', '-s', '--format=%P%n%T%n%B', index.commit]).toString().trimEnd();
-  const pause = /^([0-9a-f]{40})\n([0-9a-f]{40})\nPause publication$/.exec(show);
-  check(pause && resolve(index.repo, `${pause[1]}^{tree}`) === pause[2],
-    'pause publication on the protected index first');
+  check(indexCheckpoint(index).status === 'paused', 'pause publication on the protected index first');
 }
 
 async function comparisonBase(head, base, entries, { enabled, names }) {
@@ -122,7 +192,9 @@ async function comparisonBase(head, base, entries, { enabled, names }) {
     checkHistory(live, previous);
     const changed = !matchesTree(head, base, catalogPaths);
     if (!wasEnabled) { check(!changed, 'activate separately from catalog changes'); }
-    if (changed || !matchesTree(head, base, policyPaths)) { requirePause(index); }
+    if (changed || (!matchesTree(head, base, policyPaths) && !(enabled && wasEnabled && isAdditivePolicy(head, base, live)))) {
+      requirePause(index);
+    }
     if (changed || enabled !== wasEnabled) {
       check(matchesTree(head, index, catalogPaths), 'catalog must match the protected index');
       return live;
@@ -153,10 +225,11 @@ async function release(source, gitUrl, directory, catalog) {
 
 export async function audit(repo, ref, fetch = withSource) {
   const head = new Checkout(repo, 'HEAD');
-  const policy = await review(head);
+  const base = ref ? new Checkout(repo, ref) : null;
+  const policy = await review(head, base);
   const snapshot = !ref && policy.enabled ? protectedIndex(repo) : head;
   const entries = await records(snapshot, policy.names);
-  const previous = ref ? await comparisonBase(head, new Checkout(repo, ref), entries, policy) : null;
+  const previous = base ? await comparisonBase(head, base, entries, policy) : null;
   if (previous) { checkHistory(entries, previous); }
   if (!ref && policy.enabled) { checkHistory(entries, await records(head, policy.names)); }
   // Historical locks remain verifiable even after a dependency is withdrawn.

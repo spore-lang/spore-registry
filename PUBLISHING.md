@@ -30,14 +30,35 @@ have separate registrations and version histories.
 
 Check each OpenPGP primary fingerprint independently. Store the ASCII-armored
 **public** key in `maintainers/<FINGERPRINT>.asc` using 40 uppercase hex digits.
+For every new key added after activation, also commit paired identity metadata in
+`maintainers/<FINGERPRINT>.toml`:
+
+```toml
+github = "example-user"
+github-id = 123456
+scope = "personal" # or "organization" (requires owner-id = <org-id>)
+proof = """
+-----BEGIN PGP SIGNATURE-----
+...
+-----END PGP SIGNATURE-----
+"""
+```
+
+Generate the exact LF-terminated proof payload with
+`node policy.mjs maintainer-payload --fingerprint <FP> --github <LOGIN> --github-id <ID> [--scope organization --owner-id <ORG_ID>]`
+and sign it as a detached binary document (`gpg --detach-sign --armor`).
+CI verifies the signature against `maintainers/<FINGERPRINT>.asc` and locks
+`scope = "organization"` keys to repositories with the matching `owner-id`,
+preventing accidental reuse across unrelated accounts.
+
 CI checks the registration and parses each public key in isolation, even
 before activation. It must contain just the named primary key, with signing
 capability on the primary or a subkey. A listed key authorizes new versions
 of this subject only. Review additions, removals, transfers and withdrawals
-by PR. Removing a key or changing the rule invalidates unprocessed requests
-under the old rule, not existing pins. [Pause writes](#changing-policy) before
-changing any active rule or key. Never grant source maintainers index
-write access or put private material here.
+by PR. Removing a key or changing an existing rule invalidates unprocessed
+requests under the old rule, not existing pins. [Pause writes](#changing-policy)
+before modifying or removing any active rule or key. Never grant source
+maintainers index write access or put private material here.
 
 ### Name policy
 
@@ -316,18 +337,37 @@ before the mutation. Neither grant goes to source repositories or raw URLs.
 ### Changing policy
 
 GitHub's compare-and-swap protects **only `index`**. A final read of `main`
-cannot undo a stale write. Before changing `publish.toml`, `publishers/` or
-`maintainers/` on an active registry:
+cannot undo a stale write. Distinguish strictly additive registrations from
+policy mutations on an active registry:
 
-1. Advance `index` by one single-parent, same-tree `Pause publication` commit
-   without a `Policy:` line. Require the expected head. If a release wins the
-   race, keep it and retry the pause from the new tip. Confirm the pause before
-   allowing the policy merge. This invalidates outstanding writes.
-2. Keep the branch paused through review and merge. Never change policy first.
-3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
-   line for the reviewed policy. Each release carries this authorization forward.
-   Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
+- **Strictly additive additions** (only adding a brand-new registration whose
+  name has no prior releases on `index`, and/or adding new `maintainers/` files
+  without altering `publish.toml` or any existing registration or key): review
+  and merge on `main` without pausing `index`, then append a same-tree
+  `Advance policy` checkpoint pointing at the merged `main` commit.
+- **Any mutation, removal, revocation, activation or catalog change**:
 
+  1. Advance `index` by one single-parent, same-tree `Pause publication` commit
+     without a `Policy:` line. Require the expected head. If a release wins the
+     race, keep it and retry the pause from the new tip. Confirm the pause before
+     allowing the policy merge. This invalidates outstanding writes.
+  2. Keep the branch paused through review and merge. Never change policy first.
+  3. To resume, append a same-tree checkpoint with one `Policy: <main commit>`
+     line for the reviewed policy. Each release carries this authorization forward.
+     Unrelated `main` changes do not affect it. Never reuse an old checkpoint.
+
+Use [policy.mjs](policy.mjs) to inspect checkpoint state and submit atomic CAS
+checkpoints over GitHub GraphQL without touching local branches:
+
+```sh
+git fetch origin main index
+node policy.mjs status
+node policy.mjs advance --dry-run   # after merging an additive registration PR
+node policy.mjs pause --dry-run     # before merging a policy mutation or revocation PR
+node policy.mjs resume --dry-run    # after merging while paused
+```
+
+Omit `--dry-run` to apply with `GITHUB_TOKEN` or `gh auth token`.
 Enforce this ordering with protected branches and a trusted merge process.
 The release writer cannot create the branch, pause, resume, or withdraw releases.
 

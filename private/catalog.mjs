@@ -4,6 +4,18 @@ import { decode, encode, exact, hash, requireValid as check, same, table, toml }
 import { requirement, version } from './versions.mjs';
 
 const validId = v => typeof v === 'bigint' && v > 0n && v < 2n ** 64n;
+const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+
+export function maintainer(bytes) {
+  const entry = toml(bytes);
+  const fields = ['github', 'github-id', 'scope', 'proof'];
+  if (entry.scope === 'organization') { fields.push('owner-id'); }
+  check(exact(entry, fields) && typeof entry.github === 'string' && githubLogin.test(entry.github) &&
+    validId(entry['github-id']) && ['personal', 'organization'].includes(entry.scope) &&
+    (entry.scope !== 'organization' || validId(entry['owner-id'])) && nonempty(entry.proof),
+    'invalid maintainer metadata');
+  return entry;
+}
 
 export function registration(bytes, tool) {
   const rule = toml(bytes);

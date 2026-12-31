@@ -68,6 +68,24 @@ export async function authorize({ keys, target, label, tag }, proof) {
   await authenticate(keys, `spore-submit-v1\nregistry ${target}\ntag ${label}\nobject ${tag}\n`, proof);
 }
 
+export function maintainerPayload(fingerprint, meta, target = scope) {
+  const lines = [
+    'spore-maintainer-v1',
+    `registry ${target}`,
+    `fingerprint ${fingerprint}`,
+    `github ${meta.github}`,
+    `github-id ${meta['github-id']}`,
+    `scope ${meta.scope}`,
+  ];
+  if (meta.scope === 'organization') { lines.push(`owner-id ${meta['owner-id']}`); }
+  return lines.join('\n') + '\n';
+}
+
+export async function verifyMaintainer(key, fingerprint, meta, target = scope) {
+  const signer = await authenticate([key], maintainerPayload(fingerprint, meta, target), await signature(meta.proof));
+  check(signer === fingerprint, 'wrong maintainer proof signer');
+}
+
 export async function origin(rule) {
   const repo = await read(rule.repository);
   available(Number.isSafeInteger(repo.id) && Number.isSafeInteger(repo.owner?.id) &&
