@@ -118,6 +118,18 @@ export function isAdditivePolicy(head, base, live = new Map()) {
   return after.size > before.size;
 }
 
+export async function policyChangeKind(head, base, live = new Map()) {
+  const catalogChanged = !matchesTree(head, base, catalogPaths);
+  const policyChanged = !matchesTree(head, base, policyPaths);
+  if (!catalogChanged && !policyChanged) { return 'none'; }
+  const enabled = Boolean(await head.entry('publish.toml'));
+  const wasEnabled = Boolean(await base.entry('publish.toml'));
+  if (!catalogChanged && enabled && wasEnabled && isAdditivePolicy(head, base, live)) {
+    return 'additive';
+  }
+  return 'mutating';
+}
+
 export function indexCheckpoint(index) {
   const show = git(index.repo, ['show', '-s', '--format=%P%n%T%n%B', index.commit]).toString().trimEnd();
   const [parents, tree, ...bodyLines] = show.split('\n');
@@ -144,7 +156,7 @@ function requirePause(index) {
   check(indexCheckpoint(index).status === 'paused', 'pause publication on the protected index first');
 }
 
-async function comparisonBase(head, base, entries, { enabled, names }) {
+async function comparisonBase(head, base, entries, { enabled, names }, { allowUnpaused = false } = {}) {
   const previous = await records(base, names);
   const wasEnabled = Boolean(await base.entry('publish.toml'));
   if (enabled || wasEnabled) {
@@ -153,7 +165,8 @@ async function comparisonBase(head, base, entries, { enabled, names }) {
     checkHistory(live, previous);
     const changed = !matchesTree(head, base, catalogPaths);
     if (!wasEnabled) { check(!changed, 'activate separately from catalog changes'); }
-    if (changed || (!matchesTree(head, base, policyPaths) && !(enabled && wasEnabled && isAdditivePolicy(head, base, live)))) {
+    if (!allowUnpaused &&
+      (changed || (!matchesTree(head, base, policyPaths) && !(enabled && wasEnabled && isAdditivePolicy(head, base, live))))) {
       requirePause(index);
     }
     if (changed || enabled !== wasEnabled) {
@@ -184,13 +197,13 @@ async function release(source, gitUrl, directory, catalog) {
   return [releasePath(`${tool ? 'tools' : 'packages'}/${name}`, pin), pin, manifest];
 }
 
-export async function audit(repo, ref, fetch = withSource) {
+export async function audit(repo, ref, fetch = withSource, options = {}) {
   const head = new Checkout(repo, 'HEAD');
   const base = ref ? new Checkout(repo, ref) : null;
   const policy = await review(head);
   const snapshot = !ref && policy.enabled ? protectedIndex(repo) : head;
   const entries = await records(snapshot, policy.names);
-  const previous = base ? await comparisonBase(head, base, entries, policy) : null;
+  const previous = base ? await comparisonBase(head, base, entries, policy, options) : null;
   if (previous) { checkHistory(entries, previous); }
   if (!ref && policy.enabled) { checkHistory(entries, await records(head, policy.names)); }
   // Historical locks remain verifiable even after a dependency is withdrawn.
@@ -227,11 +240,11 @@ export async function audit(repo, ref, fetch = withSource) {
 }
 
 async function main() {
-  const { values: { add, base, tool }, positionals } = parseArgs({ allowPositionals: true, options: {
-    add: { type: 'boolean' }, base: { type: 'string' }, tool: { type: 'string' },
+  const { values: { add, 'allow-unpaused': allowUnpaused, base, tool }, positionals } = parseArgs({ allowPositionals: true, options: {
+    add: { type: 'boolean' }, 'allow-unpaused': { type: 'boolean' }, base: { type: 'string' }, tool: { type: 'string' },
   } });
   if (add) {
-    check(base === undefined && positionals.length === 2, 'expected --add URL COMMIT [--tool DIR]');
+    check(base === undefined && !allowUnpaused && positionals.length === 2, 'expected --add URL COMMIT [--tool DIR]');
     const head = new Checkout('.', 'HEAD');
     const { enabled, names } = await review(head);
     check(!enabled, 'use OIDC trusted publication');
@@ -249,10 +262,10 @@ async function main() {
     console.log(path);
     return;
   }
-  check(tool === undefined && !positionals.length && base !== '', 'expected [--base COMMIT]');
+  check(tool === undefined && !positionals.length && base !== '', 'expected [--base COMMIT] [--allow-unpaused]');
   check(git('.', ['status', '--porcelain=v1', '-uall', '--', ...policyPaths, ...catalogPaths]).length === 0,
     'commit policy and catalog changes before review');
-  console.log(`checked ${await audit('.', base)} release(s)`);
+  console.log(`checked ${await audit('.', base, withSource, { allowUnpaused })} release(s)`);
 }
 
 if (import.meta.main) { await main(); }

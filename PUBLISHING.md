@@ -334,12 +334,34 @@ checkpoints over GitHub GraphQL without touching local branches:
 ```sh
 git fetch origin main index
 node policy.mjs status
-node policy.mjs advance --dry-run   # after merging an additive registration PR
-node policy.mjs pause --dry-run     # before merging a policy mutation or revocation PR
-node policy.mjs resume --dry-run    # after merging while paused
+node policy.mjs sync --idempotent --dry-run    # resume if paused, or advance if additive
+node policy.mjs pause --idempotent --dry-run   # before merging a policy mutation or revocation PR
+node policy.mjs resume --idempotent --dry-run  # after merging while paused
 ```
 
 Omit `--dry-run` to apply with `GITHUB_TOKEN` or `gh auth token`.
+
+With GitHub Merge Queue enabled on `main` (`max_entries_to_build = 1`) and a
+dedicated checkpoint GitHub App (`INDEX_CHECKPOINT_APP_ID` variable +
+`INDEX_CHECKPOINT_PRIVATE_KEY` secret, added to `index-writers` independently
+of the release writer App):
+
+1. `pull_request` CI runs `node index.mjs --base "$BASE" --allow-unpaused` for
+   content review without touching `index`.
+2. `merge_group` (`checks_requested`) runs `policy.mjs pause --idempotent` only
+   for mutating policy changes (brand-new additive packages skip pause), then
+   enforces strict `node index.mjs --base "$BASE"` before merge.
+3. If a queued PR fails or is evicted (`merge_group` `destroyed` with
+   `reason != merged`), [cd-registry.yml](.github/workflows/cd-registry.yml)
+   runs `policy.mjs rollback-pause` under the shared `index-checkpoint`
+   concurrency lock to resume `index` back to `origin/main`.
+4. On `push` to `main`, [cd-registry.yml](.github/workflows/cd-registry.yml)
+   re-deploys `spore-registry-runner` (`--mode publish`) then `spore-registry`
+   whenever Worker runtime files changed (using `CLOUDFLARE_API_TOKEN` /
+   `CLOUDFLARE_ACCOUNT_ID` in the `production` environment, never exposing
+   `WRITER_KEY` to CI), verifies the live edge probe, and only then runs
+   `policy.mjs sync --idempotent` to resume or advance `index`.
+
 Enforce this ordering with protected branches and a trusted merge process.
 The release writer cannot create the branch, pause, resume, or withdraw releases.
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { audit } from '../index.mjs';
-import { applyCheckpoint, inspectPolicy, planCheckpoint } from '../policy.mjs';
+import { applyCheckpoint, inspectPolicy, needsPause, planCheckpoint, runCheckpoint } from '../policy.mjs';
 import { expectedTagRef, registration } from './catalog.mjs';
 import { Checkout, git, resolve } from './checkout.mjs';
 import { scope } from './publish.mjs';
@@ -95,10 +95,13 @@ await test('additive brand-new OIDC registrations skip pause while mutations sti
   });
   assert.equal(await audit(repo, base, assert.fail), 0);
 
-  // Modifying an existing registration (e.g. changing workflow) requires Pause publication.
+  // Modifying an existing registration (e.g. changing workflow) requires Pause publication
+  // on merge_group, while pull_request review can pre-check with allowUnpaused.
   commit({
     'publishers/packages/alpha.toml': makeRule({ repo: 'example/alpha', repoId: 1, ownerId: 2, workflow: 'other.yml' }),
   });
+  assert.deepEqual(await needsPause(repo, addedPkg), { kind: 'mutating', needsPause: true });
+  assert.equal(await audit(repo, addedPkg, assert.fail, { allowUnpaused: true }), 0);
   await assert.rejects(audit(repo, addedPkg, assert.fail), /pause publication on the protected index first/);
 
   // Deleting a registration also requires Pause publication.
@@ -187,4 +190,70 @@ await test('policy checkpoint planner enforces pause, resume, advance, and CAS t
   assert.deepEqual(resumePlan.input.message, { headline: 'Resume publication', body: `Policy: ${m3}` });
 
   assert.equal(new Checkout(repo, iPaused).commit, iPaused);
+});
+
+await test('idempotent sync, rollback-pause, needsPause, and CAS retry handle races safely', async t => {
+  const { repo, run, commit } = repository(t);
+  const m1 = commit({
+    'config.toml': 'format=1\n',
+    'publish.toml': policy,
+    'publishers/packages/alpha.toml': makeRule({ repo: 'example/alpha', repoId: 1, ownerId: 2 }),
+  });
+  run('switch', '-q', '-c', 'index', m1);
+  const i1 = commit({}, `Resume publication\n\nPolicy: ${m1}`);
+  run('update-ref', 'refs/remotes/origin/index', i1);
+  run('update-ref', 'refs/remotes/origin/main', m1);
+  run('switch', '-q', 'main');
+
+  // Docs-only change needs no pause; sync and rollback-pause are no-ops when in-sync and active.
+  const docs = commit({ README: 'updated\n' });
+  assert.deepEqual(await needsPause(repo, m1), { kind: 'none', needsPause: false });
+  run('update-ref', 'refs/remotes/origin/main', docs);
+  assert.equal((await planCheckpoint(repo, 'sync')).noop, true);
+  assert.equal((await planCheckpoint(repo, 'rollback-pause')).noop, true);
+
+  // Additive new package needs no pause and sync chooses advance.
+  const added = commit({ 'publishers/packages/beta.toml': makeRule({ repo: 'example/beta', repoId: 2, ownerId: 2 }) });
+  assert.deepEqual(await needsPause(repo, docs), { kind: 'additive', needsPause: false });
+  run('update-ref', 'refs/remotes/origin/main', added);
+  const syncAdv = await planCheckpoint(repo, 'sync');
+  assert.equal(syncAdv.action, 'advance');
+  assert.equal(syncAdv.noop, false);
+
+  // Paused state makes pause --idempotent a no-op, while rollback-pause and sync both resume to main.
+  run('switch', '-q', 'index');
+  const iPaused = commit({}, 'Pause publication');
+  run('update-ref', 'refs/remotes/origin/index', iPaused);
+  run('switch', '-q', 'main');
+  assert.equal((await planCheckpoint(repo, 'pause', { idempotent: true })).noop, true);
+  const rollback = await planCheckpoint(repo, 'rollback-pause');
+  assert.equal(rollback.action, 'resume');
+  assert.deepEqual(rollback.input.message, { headline: 'Resume publication', body: `Policy: ${added}` });
+  const syncRes = await planCheckpoint(repo, 'sync');
+  assert.equal(syncRes.action, 'resume');
+
+  // runCheckpoint retries after a stale expectedHeadOid race when refresh updates origin/index.
+  run('switch', '-q', 'index');
+  const iRacing = commit({ 'packages/alpha/1.2.3.toml': render(pin) }, `Publish packages/alpha/1.2.3.toml\n\nPolicy: ${m1}`);
+  run('update-ref', 'refs/remotes/origin/index', i1);
+  run('switch', '-q', 'main');
+  let calls = 0;
+  const pausedOid = 'e'.repeat(40);
+  const retried = await runCheckpoint(repo, 'pause', 'tok', {
+    idempotent: true,
+    attempts: 3,
+    refresh: () => { run('update-ref', 'refs/remotes/origin/index', iRacing); },
+    graphql: async (_path, { body }) => {
+      calls++;
+      if (calls === 1) {
+        assert.equal(body.variables.input.expectedHeadOid, i1);
+        return { errors: [{ message: 'stale expectedHeadOid' }] };
+      }
+      assert.equal(body.variables.input.expectedHeadOid, iRacing);
+      const tree = resolve(repo, `${iRacing}^{tree}`);
+      return { data: { createCommitOnBranch: { commit: { oid: pausedOid, tree: { oid: tree }, parents: { nodes: [{ oid: iRacing }] } } } } };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(retried.oid, pausedOid);
 });
