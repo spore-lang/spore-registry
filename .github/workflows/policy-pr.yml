@@ -2,7 +2,10 @@ name: Policy - PR
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  merge_group:
+    branches: [main]
+    types: [checks_requested]
 
 permissions:
   contents: read
@@ -14,6 +17,7 @@ concurrency:
 
 jobs:
   title:
+    if: github.event_name == 'pull_request'
     name: PR title
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -30,6 +34,7 @@ jobs:
           profile: zendev
 
   body:
+    if: github.event_name == 'pull_request'
     name: PR body
     runs-on: ubuntu-latest
     timeout-minutes: 5
