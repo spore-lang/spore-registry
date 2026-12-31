@@ -4,17 +4,18 @@ import { decode, encode, exact, hash, requireValid as check, same, table, toml }
 import { requirement, version } from './versions.mjs';
 
 const validId = v => typeof v === 'bigint' && v > 0n && v < 2n ** 64n;
-const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const workflowPattern = /^[A-Za-z0-9._-]+\.(?:yml|yaml)$/;
+const environmentPattern = /^\P{Cc}{1,255}$/u;
+const tagPrefixPattern = /^[A-Za-z0-9._/-]{1,128}$/;
 
-export function maintainer(bytes) {
-  const entry = toml(bytes);
-  const fields = ['github', 'github-id', 'scope', 'proof'];
-  if (entry.scope === 'organization') { fields.push('owner-id'); }
-  check(exact(entry, fields) && typeof entry.github === 'string' && githubLogin.test(entry.github) &&
-    validId(entry['github-id']) && ['personal', 'organization'].includes(entry.scope) &&
-    (entry.scope !== 'organization' || validId(entry['owner-id'])) && nonempty(entry.proof),
-    'invalid maintainer metadata');
-  return entry;
+function validTagPrefix(prefix) {
+  return typeof prefix === 'string' && tagPrefixPattern.test(prefix) &&
+    !prefix.startsWith('/') && !prefix.endsWith('/') && !prefix.includes('//') && !prefix.includes('..');
+}
+
+export function expectedTagRef(rule, release) {
+  const prefix = rule.publish['tag-prefix'] ?? 'v';
+  return `refs/tags/${prefix}${release}`;
 }
 
 export function registration(bytes, tool) {
@@ -26,14 +27,24 @@ export function registration(bytes, tool) {
       new Set(rule.targets).size === rule.targets.length, 'invalid registered targets');
   }
   if (tool) { fields.push('directory'); }
-  check(exact(rule, fields) && exact(rule.publish, ['keys']) && validId(rule['repository-id']) &&
+  check(exact(rule, fields) && table(rule.publish) && validId(rule['repository-id']) &&
     validId(rule['owner-id']) && nonempty(rule.repository) && repositoryPattern.test(rule.repository),
     'invalid registration');
   check(tool ? rule.type === 'application' && typeof rule.directory === 'string' && directoryPattern.test(rule.directory)
     : unified || ['package', 'platform'].includes(rule.type), 'invalid registered type or directory');
-  const keys = rule.publish.keys;
-  check(Array.isArray(keys) && keys.length && keys.every(k => nonempty(k) && /^[A-F0-9]{40}$/.test(k)),
-    'invalid signing keys');
+  const publishFields = ['workflow'];
+  if (rule.publish.environment !== undefined) { publishFields.push('environment'); }
+  if (rule.publish['tag-prefix'] !== undefined) { publishFields.push('tag-prefix'); }
+  check(exact(rule.publish, publishFields) && typeof rule.publish.workflow === 'string' &&
+    workflowPattern.test(rule.publish.workflow) && !rule.publish.workflow.startsWith('.'),
+    'invalid GitHub Actions workflow');
+  if (rule.publish.environment !== undefined) {
+    check(typeof rule.publish.environment === 'string' && environmentPattern.test(rule.publish.environment),
+      'invalid GitHub Actions environment');
+  }
+  if (rule.publish['tag-prefix'] !== undefined) {
+    check(validTagPrefix(rule.publish['tag-prefix']), 'invalid tag prefix');
+  }
   return rule;
 }
 

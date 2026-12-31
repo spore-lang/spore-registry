@@ -1,8 +1,8 @@
 import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { checkFormat, describe, maintainer, registration } from './private/catalog.mjs';
+import { checkFormat, describe, registration } from './private/catalog.mjs';
 import { Checkout, git, resolve, withSource } from './private/checkout.mjs';
-import { checkScope, publicKey, scope, verifyMaintainer } from './private/publish.mjs';
+import { checkScope, scope } from './private/publish.mjs';
 import { kinds, namePattern } from './private/manifest.mjs';
 import { describeTargets, legacyKind, legacyRole, targetCatalog } from './private/targets.mjs';
 import { catalogs, releasePath, render, repository } from './private/record.mjs';
@@ -40,12 +40,11 @@ function claim(names, kind, name, source) {
   names.set(spelling, prior);
 }
 
-async function review(head, base = null) {
+async function review(head) {
   const enabled = Boolean(await head.entry('publish.toml'));
   if (enabled) { checkScope(await head.file('publish.toml'), scope); }
+  check(!await head.entry('maintainers'), 'legacy maintainers directory is removed under OIDC publishing');
   const names = new Map();
-  const rules = [];
-  const fingerprints = new Set();
   for (const kind of (await head.directory('publishers')).keys()) {
     check(kind === 'packages' || kind === 'tools', 'invalid publisher kind');
     for (const file of (await head.directory(`publishers/${kind}`)).keys()) {
@@ -53,44 +52,6 @@ async function review(head, base = null) {
       check(file.endsWith('.toml') && namePattern.test(name), 'invalid publisher name');
       const rule = registration(await head.file(`publishers/${kind}/${file}`), kind === 'tools');
       claim(names, kind, name, rule);
-      rules.push({ subject: `${kind}/${name}`, rule });
-      for (const key of rule.publish.keys) { fingerprints.add(key); }
-    }
-  }
-  const keys = new Map();
-  const metadata = new Map();
-  for (const file of (await head.directory('maintainers')).keys()) {
-    const match = /^([A-F0-9]{40})\.(asc|toml)$/.exec(file);
-    check(match, 'invalid public key path');
-    const [, fingerprint, ext] = match;
-    if (ext === 'asc') { keys.set(fingerprint, await publicKey(head, fingerprint)); }
-    else { metadata.set(fingerprint, maintainer(await head.file(`maintainers/${file}`))); }
-  }
-  for (const [fingerprint, meta] of metadata) {
-    const key = keys.get(fingerprint);
-    check(key, 'missing public key for maintainer metadata');
-    await verifyMaintainer(key, fingerprint, meta, scope);
-  }
-  if (enabled && base) {
-    const existingKeys = await base.directory('maintainers');
-    for (const fingerprint of keys.keys()) {
-      if (!existingKeys.has(`${fingerprint}.asc`)) {
-        check(metadata.has(fingerprint), `new maintainer key requires metadata: ${fingerprint}`);
-      }
-    }
-  }
-  for (const fingerprint of fingerprints) {
-    const key = keys.get(fingerprint);
-    check(key, 'missing public key');
-    await key.getSigningKey();
-  }
-  for (const { subject, rule } of rules) {
-    for (const fingerprint of rule.publish.keys) {
-      const meta = metadata.get(fingerprint);
-      if (meta?.scope === 'organization') {
-        check(rule['owner-id'] === meta['owner-id'],
-          `organization signing key ${fingerprint} cannot authorize ${subject}`);
-      }
     }
   }
   return { enabled, names };
@@ -142,9 +103,9 @@ function treeEntries(snapshot, paths) {
 }
 
 export function isAdditivePolicy(head, base, live = new Map()) {
-  if (!matchesTree(head, base, ['publish.toml'])) { return false; }
-  const before = treeEntries(base, ['publishers', 'maintainers']);
-  const after = treeEntries(head, ['publishers', 'maintainers']);
+  if (!matchesTree(head, base, ['publish.toml', 'maintainers'])) { return false; }
+  const before = treeEntries(base, ['publishers']);
+  const after = treeEntries(head, ['publishers']);
   for (const [path, entry] of before) {
     if (after.get(path) !== entry) { return false; }
   }
@@ -226,7 +187,7 @@ async function release(source, gitUrl, directory, catalog) {
 export async function audit(repo, ref, fetch = withSource) {
   const head = new Checkout(repo, 'HEAD');
   const base = ref ? new Checkout(repo, ref) : null;
-  const policy = await review(head, base);
+  const policy = await review(head);
   const snapshot = !ref && policy.enabled ? protectedIndex(repo) : head;
   const entries = await records(snapshot, policy.names);
   const previous = base ? await comparisonBase(head, base, entries, policy) : null;
@@ -273,7 +234,7 @@ async function main() {
     check(base === undefined && positionals.length === 2, 'expected --add URL COMMIT [--tool DIR]');
     const head = new Checkout('.', 'HEAD');
     const { enabled, names } = await review(head);
-    check(!enabled, 'use signed publication');
+    check(!enabled, 'use OIDC trusted publication');
     await records(head, names);
     const [url, rev] = positionals;
     const [path, pin] = await withSource(url, rev, source => release(source, url, tool === '.' ? '' : tool, head));

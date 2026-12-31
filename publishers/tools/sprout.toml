@@ -5,4 +5,5 @@ type = "application"
 directory = "examples/sprout"
 
 [publish]
-keys = ["C2207EBBB236CB65C6BDD25457ED45DFC6B93D7B"]
+workflow = "release.yml"
+tag-prefix = "sprout-v"

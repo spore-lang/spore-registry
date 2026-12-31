@@ -3,7 +3,6 @@ import { parseArgs } from 'node:util';
 import { indexCheckpoint, isAdditivePolicy, matchesTree, policyPaths, records } from './index.mjs';
 import { Checkout, git, resolve } from './private/checkout.mjs';
 import { api, oid, registry } from './private/git.mjs';
-import { maintainerPayload, scope } from './private/publish.mjs';
 import { available, requireValid as check } from './private/validation.mjs';
 
 const mutation = `mutation Checkpoint($input: CreateCommitOnBranchInput!) {
@@ -116,27 +115,9 @@ async function main() {
       repo: { type: 'string', default: '.' },
       index: { type: 'string', default: 'refs/remotes/origin/index' },
       main: { type: 'string', default: 'refs/remotes/origin/main' },
-      fingerprint: { type: 'string' },
-      github: { type: 'string' },
-      'github-id': { type: 'string' },
-      scope: { type: 'string', default: 'personal' },
-      'owner-id': { type: 'string' },
     },
   });
   const [command, target] = positionals;
-  if (command === 'maintainer-payload') {
-    check(values.fingerprint && /^[A-F0-9]{40}$/.test(values.fingerprint), 'expected 40-hex uppercase --fingerprint');
-    check(values.github && values['github-id'] && /^\d+$/.test(values['github-id']),
-      'expected --github LOGIN and numeric --github-id ID');
-    check(['personal', 'organization'].includes(values.scope), 'expected --scope personal|organization');
-    const meta = { github: values.github, 'github-id': BigInt(values['github-id']), scope: values.scope };
-    if (values.scope === 'organization') {
-      check(values['owner-id'] && /^\d+$/.test(values['owner-id']), 'organization scope requires numeric --owner-id');
-      meta['owner-id'] = BigInt(values['owner-id']);
-    }
-    process.stdout.write(maintainerPayload(values.fingerprint, meta, scope));
-    return;
-  }
   if (command === 'status') {
     const state = await inspectPolicy(values.repo, { indexRef: values.index, mainRef: values.main });
     console.log(values.json ? JSON.stringify(state, null, 2)
@@ -148,7 +129,7 @@ async function main() {
     return;
   }
   check(['pause', 'resume', 'advance'].includes(command),
-    'usage: node policy.mjs <status|pause|resume|advance|maintainer-payload> [MAIN_SHA] [--dry-run]');
+    'usage: node policy.mjs <status|pause|resume|advance> [MAIN_SHA] [--dry-run]');
   const plan = await planCheckpoint(values.repo, command, {
     target, indexRef: values.index, mainRef: values.main,
   });

@@ -10,7 +10,11 @@ const pin = {
   version: '1.2.3', git: 'https://github.com/example/math', rev: 'd'.repeat(40),
   sha256: 'e'.repeat(64), dependencies: { zero: '*', base: '^0.1' },
 };
-const release = { subject: 'packages/math', pin, tag: 'f'.repeat(40), signer: 'A'.repeat(40) };
+const release = {
+  subject: 'packages/math', pin,
+  workflow: 'example/math/.github/workflows/release.yml@refs/tags/v1.2.3',
+  actor: 'alice (42)',
+};
 const path = 'packages/math/1.2.3.toml';
 const policy = s => new Snapshot(registry, s.main, 'read');
 
@@ -21,7 +25,7 @@ await test('one canonical addition, pinned parent, and no replacement on replay'
   const record = `version = "1.2.3"\ngit = "${pin.git}"\nrev = "${pin.rev}"\nsha256 = "${pin.sha256}"\n\n[dependencies]\nbase = "^0.1"\nzero = "*"\n`;
   assert.deepEqual(s.writes, [{
     branch: { repositoryNameWithOwner: registry, branchName: 'index' }, expectedHeadOid: s.base,
-    message: { headline: `Publish ${path}`, body: `Policy: ${s.main}\nTag: ${release.tag}\nSigner: ${release.signer}` },
+    message: { headline: `Publish ${path}`, body: `Policy: ${s.main}\nWorkflow: ${release.workflow}\nActor: ${release.actor}` },
     fileChanges: { additions: [{ path, contents: btoa(record) }] },
   }]);
   const current = await openIndex(policy(s));
@@ -32,7 +36,7 @@ await test('one canonical addition, pinned parent, and no replacement on replay'
 await test('no write grant for malformed releases, incomplete listings or a stale base', async t => {
   const s = github(t);
   const index = await openIndex(policy(s));
-  for (const change of [{ subject: '..' }, { tag: 'main' }, { signer: 'unknown' },
+  for (const change of [{ subject: '..' }, { workflow: 'bad\nline' }, { actor: 'unknown' },
     { pin: { ...pin, yanked: true } }, { pin: { ...pin, version: '1.0.0+build' } },
     { pin: { ...pin, dependencies: { math: '*' } } }]) {
     await assert.rejects(append(secret, policy(s), index, { ...release, ...change }));

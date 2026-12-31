@@ -3,11 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { createMessage, generateKey, sign } from 'openpgp';
 import { audit } from '../index.mjs';
 import { applyCheckpoint, inspectPolicy, planCheckpoint } from '../policy.mjs';
+import { expectedTagRef, registration } from './catalog.mjs';
 import { Checkout, git, resolve } from './checkout.mjs';
-import { maintainerPayload, scope } from './publish.mjs';
+import { scope } from './publish.mjs';
 import { render } from './record.mjs';
 import { encode } from './validation.mjs';
 
@@ -40,83 +40,74 @@ function repository(t) {
   return { repo, run, commit };
 }
 
-async function makeKey(name = 'Maintainer') {
-  const pair = await generateKey({ type: 'ecc', curve: 'ed25519Legacy', userIDs: [{ name }], format: 'object' });
-  const fp = pair.publicKey.getFingerprint().toUpperCase();
-  return { ...pair, fp, asc: pair.publicKey.armor() };
-}
-
-async function makeMaintainerToml(key, { github, githubId, keyScope = 'personal', ownerId, signer = key }) {
-  const meta = { github, 'github-id': BigInt(githubId), scope: keyScope };
-  if (keyScope === 'organization') { meta['owner-id'] = BigInt(ownerId); }
-  const payload = maintainerPayload(key.fp, meta, scope);
-  const message = await createMessage({ binary: encode(payload) });
-  const proof = await sign({ message, signingKeys: signer.privateKey, detached: true });
+function makeRule({
+  repo = 'example/pkg', repoId = 10, ownerId = 20, type = 'package',
+  workflow = 'release.yml', environment, tagPrefix,
+} = {}) {
   const lines = [
-    `github = ${JSON.stringify(github)}`,
-    `github-id = ${githubId}`,
-    `scope = ${JSON.stringify(keyScope)}`,
+    `repository = "${repo}"`,
+    `repository-id = ${repoId}`,
+    `owner-id = ${ownerId}`,
+    `type = "${type}"`,
+    '',
+    '[publish]',
+    `workflow = "${workflow}"`,
   ];
-  if (keyScope === 'organization') { lines.push(`owner-id = ${ownerId}`); }
-  lines.push(`proof = """\n${proof}"""`);
+  if (environment !== undefined) { lines.push(`environment = "${environment}"`); }
+  if (tagPrefix !== undefined) { lines.push(`tag-prefix = "${tagPrefix}"`); }
   return lines.join('\n') + '\n';
 }
 
-function makeRule(fp, { repo = 'example/pkg', repoId = 10, ownerId = 20, type = 'package' } = {}) {
-  return `repository = "${repo}"\nrepository-id = ${repoId}\nowner-id = ${ownerId}\ntype = "${type}"\n\n[publish]\nkeys = ["${fp}"]\n`;
-}
+await test('OIDC registration schema validates workflow, environment, tag-prefix, and rejects legacy keys', () => {
+  const ok = registration(encode(makeRule({ environment: 'release', tagPrefix: 'pkg-v' })), false);
+  assert.equal(expectedTagRef(ok, '0.1.0'), 'refs/tags/pkg-v0.1.0');
+  const def = registration(encode(makeRule()), false);
+  assert.equal(expectedTagRef(def, '0.1.0'), 'refs/tags/v0.1.0');
 
-await test('additive brand-new registrations and maintainer metadata skip pause while mutations still require pause', async t => {
+  for (const badWorkflow of ['../release.yml', 'sub/release.yml', '.hidden.yml', 'release.sh', '']) {
+    assert.throws(() => registration(encode(makeRule({ workflow: badWorkflow })), false), /workflow/);
+  }
+  for (const badPrefix of ['', '/v', 'v/', 'a//b', 'a..b', 'bad prefix']) {
+    assert.throws(() => registration(encode(makeRule({ tagPrefix: badPrefix })), false), /tag prefix/);
+  }
+  assert.throws(() => registration(encode(makeRule({ environment: '' })), false), /environment/);
+  assert.throws(
+    () => registration(encode('repository="a/b"\nrepository-id=1\nowner-id=2\ntype="package"\n[publish]\nkeys=["' + 'A'.repeat(40) + '"]\n'), false),
+    /workflow/,
+  );
+});
+
+await test('additive brand-new OIDC registrations skip pause while mutations still require pause', async t => {
   const { repo, run, commit } = repository(t);
-  const legacy = await makeKey('Legacy');
-  const fresh = await makeKey('Fresh');
   const base = commit({
     'config.toml': 'format=1\n',
     'publish.toml': policy,
-    [`maintainers/${legacy.fp}.asc`]: legacy.asc,
-    'publishers/packages/alpha.toml': makeRule(legacy.fp, { repo: 'example/alpha', repoId: 1, ownerId: 2 }),
+    'publishers/packages/alpha.toml': makeRule({ repo: 'example/alpha', repoId: 1, ownerId: 2 }),
   });
   run('switch', '-q', '-c', 'index', base);
   const activeIndex = commit({ 'packages/alpha/1.2.3.toml': render(pin) }, `Resume publication\n\nPolicy: ${base}`);
   run('update-ref', 'refs/remotes/origin/index', activeIndex);
   run('switch', '-q', 'main');
 
-  // Brand-new package using existing key skips pause.
+  // Brand-new package registration skips pause.
   const addedPkg = commit({
-    'publishers/packages/beta.toml': makeRule(legacy.fp, { repo: 'example/beta', repoId: 2, ownerId: 2 }),
+    'publishers/packages/beta.toml': makeRule({ repo: 'example/beta', repoId: 2, ownerId: 2, environment: 'release' }),
   });
   assert.equal(await audit(repo, base, assert.fail), 0);
 
-  // Backfilling metadata for an existing key is also additive and skips pause.
-  const legacyMeta = await makeMaintainerToml(legacy, { github: 'alice', githubId: 42 });
-  const backfilled = commit({ [`maintainers/${legacy.fp}.toml`]: legacyMeta });
-  assert.equal(await audit(repo, addedPkg, assert.fail), 0);
-
-  // Adding a brand-new key without metadata fails on an active registry.
+  // Modifying an existing registration (e.g. changing workflow) requires Pause publication.
   commit({
-    [`maintainers/${fresh.fp}.asc`]: fresh.asc,
-    'publishers/packages/gamma.toml': makeRule(fresh.fp, { repo: 'example/gamma', repoId: 3, ownerId: 99 }),
+    'publishers/packages/alpha.toml': makeRule({ repo: 'example/alpha', repoId: 1, ownerId: 2, workflow: 'other.yml' }),
   });
-  await assert.rejects(audit(repo, backfilled, assert.fail), /new maintainer key requires metadata/);
-
-  // Adding valid maintainer metadata + PoP proof passes without pause.
-  const freshMeta = await makeMaintainerToml(fresh, { github: 'bob', githubId: 99 });
-  const addedNewMaintainer = commit({ [`maintainers/${fresh.fp}.toml`]: freshMeta });
-  assert.equal(await audit(repo, backfilled, assert.fail), 0);
-
-  // Modifying an existing registration still requires Pause publication.
-  commit({
-    'publishers/packages/alpha.toml': makeRule(fresh.fp, { repo: 'example/alpha', repoId: 1, ownerId: 2 }),
-  });
-  await assert.rejects(audit(repo, addedNewMaintainer, assert.fail), /pause publication on the protected index first/);
+  await assert.rejects(audit(repo, addedPkg, assert.fail), /pause publication on the protected index first/);
 
   // Deleting a registration also requires Pause publication.
-  run('reset', '--hard', addedNewMaintainer);
+  run('reset', '--hard', addedPkg);
   commit({ 'publishers/packages/beta.toml': null });
-  await assert.rejects(audit(repo, addedNewMaintainer, assert.fail), /pause publication on the protected index first/);
+  await assert.rejects(audit(repo, addedPkg, assert.fail), /pause publication on the protected index first/);
 
   // Re-registering a name with historical records on origin/index still requires Pause publication.
-  run('reset', '--hard', addedNewMaintainer);
+  run('reset', '--hard', addedPkg);
   run('switch', '-q', 'index');
   const withHistorical = commit(
     { 'packages/omega/1.2.3.toml': render({ ...pin, yanked: true }) },
@@ -125,70 +116,17 @@ await test('additive brand-new registrations and maintainer metadata skip pause 
   run('update-ref', 'refs/remotes/origin/index', withHistorical);
   run('switch', '-q', 'main');
   commit({
-    'publishers/packages/omega.toml': makeRule(legacy.fp, { repo: 'example/omega', repoId: 4, ownerId: 2 }),
+    'publishers/packages/omega.toml': makeRule({ repo: 'example/omega', repoId: 4, ownerId: 2 }),
   });
-  await assert.rejects(audit(repo, addedNewMaintainer, assert.fail), /pause publication on the protected index first/);
-});
-
-await test('maintainer metadata verifies PoP signatures and locks organization keys to their owner-id', async t => {
-  const { repo, commit } = repository(t);
-  const orgKey = await makeKey('Org Publisher');
-  const otherKey = await makeKey('Other');
-  const base = commit({ 'config.toml': 'format=1\n' });
-
-  // Orphan .toml without matching .asc is rejected.
-  const orgMeta = await makeMaintainerToml(orgKey, {
-    github: 'zrr1999', githubId: 46_243_324, keyScope: 'organization', ownerId: 272_224_556,
-  });
-  commit({ [`maintainers/${orgKey.fp}.toml`]: orgMeta });
-  await assert.rejects(audit(repo, base), /missing public key for maintainer metadata/);
-
-  // Valid organization key authorizes a repository belonging to the same organization.
-  commit({
-    [`maintainers/${orgKey.fp}.asc`]: orgKey.asc,
-    'publishers/packages/official.toml': makeRule(orgKey.fp, {
-      repo: 'spore-lang/x', repoId: 1_519_142_863, ownerId: 272_224_556,
-    }),
-  });
-  assert.equal(await audit(repo, base), 0);
-
-  // Organization key cannot be misused for another owner's repository.
-  commit({
-    'publishers/packages/hijack.toml': makeRule(orgKey.fp, {
-      repo: 'stranger/pkg', repoId: 777, ownerId: 999_999,
-    }),
-  });
-  await assert.rejects(audit(repo, base), /organization signing key .* cannot authorize packages\/hijack/);
-
-  // Tampering github-id invalidates the cryptographic PoP proof.
-  commit({
-    'publishers/packages/hijack.toml': null,
-    [`maintainers/${orgKey.fp}.toml`]: orgMeta.replace('46243324', '12345678'),
-  });
-  await assert.rejects(audit(repo, base), /unauthorized signature/);
-
-  // Signing proof with a different key is rejected.
-  const wrongSignerMeta = await makeMaintainerToml(orgKey, {
-    github: 'zrr1999', githubId: 46_243_324, keyScope: 'organization', ownerId: 272_224_556, signer: otherKey,
-  });
-  commit({ [`maintainers/${orgKey.fp}.toml`]: wrongSignerMeta });
-  await assert.rejects(audit(repo, base), /unauthorized signature/);
-
-  // Personal scope must not include owner-id.
-  commit({
-    [`maintainers/${orgKey.fp}.toml`]: orgMeta.replace('scope = "organization"', 'scope = "personal"'),
-  });
-  await assert.rejects(audit(repo, base), /invalid maintainer metadata/);
+  await assert.rejects(audit(repo, addedPkg, assert.fail), /pause publication on the protected index first/);
 });
 
 await test('policy checkpoint planner enforces pause, resume, advance, and CAS tree invariants', async t => {
   const { repo, run, commit } = repository(t);
-  const key = await makeKey('Maintainer');
   const m1 = commit({
     'config.toml': 'format=1\n',
     'publish.toml': policy,
-    [`maintainers/${key.fp}.asc`]: key.asc,
-    'publishers/packages/alpha.toml': makeRule(key.fp, { repo: 'example/alpha', repoId: 1, ownerId: 2 }),
+    'publishers/packages/alpha.toml': makeRule({ repo: 'example/alpha', repoId: 1, ownerId: 2 }),
   });
   run('switch', '-q', '-c', 'index', m1);
   const i1 = commit({}, `Resume publication\n\nPolicy: ${m1}`);
@@ -204,7 +142,7 @@ await test('policy checkpoint planner enforces pause, resume, advance, and CAS t
 
   // Additive main commit recommends advance and plans an Advance policy commit.
   const m2 = commit({
-    'publishers/packages/beta.toml': makeRule(key.fp, { repo: 'example/beta', repoId: 2, ownerId: 2 }),
+    'publishers/packages/beta.toml': makeRule({ repo: 'example/beta', repoId: 2, ownerId: 2 }),
   });
   run('update-ref', 'refs/remotes/origin/main', m2);
   const additive = await inspectPolicy(repo);
@@ -248,6 +186,5 @@ await test('policy checkpoint planner enforces pause, resume, advance, and CAS t
   assert.equal(resumePlan.input.expectedHeadOid, iPaused);
   assert.deepEqual(resumePlan.input.message, { headline: 'Resume publication', body: `Policy: ${m3}` });
 
-  // Double-check Checkout tree matches state.tree.
   assert.equal(new Checkout(repo, iPaused).commit, iPaused);
 });

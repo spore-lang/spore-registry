@@ -1,28 +1,36 @@
 import { archiveRoute } from './private/delivery.mjs';
 
-// One durable receipt per signed tag. The private runner has no public route.
-const route = /^\/v1\/publish\/(spore\/(?:packages|tools)\/[a-z][a-z0-9_-]*\/v[0-9][0-9A-Za-z.-]*\/([a-f0-9]{40}))$/;
+// One durable receipt per release commit. The private runner has no public route.
+const route = /^\/v1\/publish\/((?:packages|tools)\/[a-z][a-z0-9_-]*\/v[0-9][0-9A-Za-z.-]*\/([a-f0-9]{40}))$/;
 
 const retryWindow = 2 * 60 * 60 * 1000;
 
-function receipt(oid, status, message) {
+function receipt(rev, status, message) {
   const codes = { unpublished: 404, accepted: 202, indexed: 200, rejected: 422, unavailable: 503, failed: 503 };
-  return Response.json({ oid, status, message }, {
+  return Response.json({ rev, status, message }, {
     status: codes[status], headers: { 'Cache-Control': 'no-store' },
   });
 }
 
-async function run(env, action, id, signature) {
+async function run(env, action, id, payload) {
   const response = await env.RUNNER.fetch(`https://runner/${action}/${id}`, {
-    method: 'POST', body: signature, signal: AbortSignal.timeout(action === 'authorize' ? 12_000 : 60_000),
+    method: 'POST', body: payload,
+    headers: { 'Content-Length': String(payload.byteLength) },
+    signal: AbortSignal.timeout(action === 'authorize' ? 12_000 : 60_000),
   });
-  if (response.status === 204) {
-    return null;
+  if (action === 'authorize' && response.status === 200) {
+    const grant = await response.arrayBuffer();
+    if (grant.byteLength > 0 && grant.byteLength <= 16_384) {
+      return { ok: true, grant };
+    }
+  }
+  if (action === 'publish' && response.status === 204) {
+    return { ok: true };
   }
   if (response.status === 422) {
     const { message } = await response.json();
     if (typeof message === 'string' && message) {
-      return message;
+      return { ok: false, message };
     }
   }
   const error = new Error('Publication runner unavailable');
@@ -31,6 +39,14 @@ async function run(env, action, id, signature) {
     if (/^[1-9]\d{0,9}$/.test(seconds)) { error.retryAfter = Number(seconds) * 1000; }
   }
   throw error;
+}
+
+function bearerToken(request) {
+  const header = request.headers.get('Authorization');
+  if (!header?.startsWith('Bearer ')) { return null; }
+  const token = header.slice('Bearer '.length);
+  if (!token || token.length > 16_384 || /\s/.test(token)) { return null; }
+  return new TextEncoder().encode(token);
 }
 
 export default {
@@ -44,9 +60,9 @@ export default {
     if (request.method !== 'GET' && request.method !== (archive ? 'HEAD' : 'POST')) {
       return new Response(null, { status: 405 });
     }
-    const [, id, oid] = match ?? [];
+    const [, id, rev] = match ?? [];
     const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-    // Polling must not spend submission capacity. Changing the tag must not reset it.
+    // Polling must not spend submission capacity. Changing the commit must not reset it.
     // Check per-IP buckets before per-location aggregate buckets so one IP cannot drain shared capacity.
     const action = archive ? 'archive' : request.method;
     const scope = `global:${action}`;
@@ -57,7 +73,7 @@ export default {
       !(await env.GLOBAL_SUSTAINED.limit({ key: scope })).success
     ) {
       if (archive) { return new Response(null, { status: 429 }); }
-      return receipt(oid, 'unavailable', 'Too many requests; retry later');
+      return receipt(rev, 'unavailable', 'Too many requests; retry later');
     }
     if (archive) {
       try {
@@ -67,24 +83,25 @@ export default {
       }
     }
     if (request.method === 'POST') {
-      const size = Number(request.headers.get('Content-Length'));
-      if (request.headers.get('Content-Type') !== 'application/pgp-signature' || !(size > 0 && size <= 16_384)) {
-        return receipt(oid, 'rejected', 'Expected a signature of 1 to 16384 bytes');
+      const token = bearerToken(request);
+      if (!token) {
+        return receipt(rev, 'rejected', 'Expected Authorization: Bearer <OIDC token>');
       }
-      const signature = await request.arrayBuffer();
-      if (signature.byteLength !== size) {
-        return receipt(oid, 'rejected', 'Invalid signature size');
+      const extra = await request.arrayBuffer();
+      if (extra.byteLength !== 0) {
+        return receipt(rev, 'rejected', 'Unexpected request body');
       }
+      let auth;
       try {
-        const error = await run(env, 'authorize', id, signature);
-        if (error) {
-          return receipt(oid, 'rejected', error);
-        }
+        auth = await run(env, 'authorize', id, token);
       } catch {
         // Only before contacting the object do we know this attempt was not accepted.
-        return receipt(oid, 'unavailable');
+        return receipt(rev, 'unavailable');
       }
-      request = new Request(request.url, { method: 'POST', body: signature });
+      if (!auth.ok) {
+        return receipt(rev, 'rejected', auth.message);
+      }
+      request = new Request(request.url, { method: 'POST', body: auth.grant });
     }
     return ctx.exports.Submission.getByName(id).fetch(request);
   },
@@ -97,8 +114,8 @@ export class Submission {
   }
 
   async fetch(request) {
-    const [, id, oid] = route.exec(new URL(request.url).pathname);
-    const signature = request.method === 'POST' ? await request.arrayBuffer() : null;
+    const [, id, rev] = route.exec(new URL(request.url).pathname);
+    const grant = request.method === 'POST' ? await request.arrayBuffer() : null;
     const current = await this.storage.get('receipt');
     let status = current?.status ?? 'unpublished';
     // A crash can exhaust retries before recording failure. getAlarm() also
@@ -106,13 +123,13 @@ export class Submission {
     if (status === 'accepted' && !this.running && await this.storage.getAlarm() === null) {
       status = 'failed';
     }
-    if (!signature || (status !== 'unpublished' && status !== 'failed')) {
-      return receipt(oid, status, current?.message);
+    if (!grant || (status !== 'unpublished' && status !== 'failed')) {
+      return receipt(rev, status, current?.message);
     }
     const now = Date.now();
-    const job = current?.retryAt > now ? current : { status: 'accepted', id, signature, deadline: now + retryWindow };
+    const job = current?.retryAt > now ? current : { status: 'accepted', id, grant, deadline: now + retryWindow };
     await this.schedule(job);
-    return receipt(oid, 'accepted');
+    return receipt(rev, 'accepted');
   }
 
   async schedule(job) {
@@ -136,8 +153,8 @@ export class Submission {
     let result;
     this.running = true;
     try {
-      const message = await run(this.env, 'publish', job.id, job.signature);
-      result = message ? { status: 'rejected', message } : { status: 'indexed' };
+      const reply = await run(this.env, 'publish', job.id, job.grant);
+      result = reply.ok ? { status: 'indexed' } : { status: 'rejected', message: reply.message };
     } catch (error) {
       // setAlarm resets the platform's retryCount. Carry spent retries across waits.
       const retries = (job.retries ?? 0) + retryCount;

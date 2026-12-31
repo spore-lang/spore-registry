@@ -173,11 +173,11 @@ Neither a lock nor a record grants file, terminal or subprocess access.
 
 ## Publish a release
 
-With [signed publication](PUBLISHING.md), follow the [name policy](PUBLISHING.md#name-policy)
-to register a name and its authorized keys by PR once. Then use `spore publish`
-in the source repository. It pushes a signed tag and explicitly submits it
-for verification. The registry never scans for tags. Check
-`spore publish --status` if the response is lost.
+With [GitHub Actions OIDC trusted publication](PUBLISHING.md), follow the
+[name policy](PUBLISHING.md#name-policy) to register a name and its trusted
+workflow by PR once (no GPG keys or long-lived tokens). Then push a release tag
+(e.g. `v0.1.0`) to trigger your workflow, which exchanges a short-lived GitHub
+OIDC JWT with `registry.spore-lang.dev`. The registry never scans for tags.
 Only an active record in the Git index confirms publication.
 
 Installing the verifier does not activate publication. Review and publication
