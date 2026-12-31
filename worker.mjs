@@ -1,7 +1,7 @@
 import { archiveRoute } from './private/delivery.mjs';
 
 // One durable receipt per release commit. The private runner has no public route.
-const route = /^\/v1\/publish\/((?:packages|tools)\/[a-z][a-z0-9_-]*\/v[0-9][0-9A-Za-z.-]*\/([a-f0-9]{40}))$/;
+const route = /^\/v0\.1\/publish\/((?:packages|tools)\/[a-z][a-z0-9_-]*\/v[0-9][0-9A-Za-z.-]*\/([a-f0-9]{40}))$/;
 
 const retryWindow = 2 * 60 * 60 * 1000;
 

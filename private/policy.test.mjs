@@ -212,6 +212,11 @@ await test('idempotent sync, rollback-pause, needsPause, and CAS retry handle ra
   assert.equal((await planCheckpoint(repo, 'sync')).noop, true);
   assert.equal((await planCheckpoint(repo, 'rollback-pause')).noop, true);
 
+  // Modifying limits.toml is a mutating policy change and requires pause.
+  commit({ 'limits.toml': 'max-archive-bytes = 2097152\n' });
+  assert.deepEqual(await needsPause(repo, docs), { kind: 'mutating', needsPause: true });
+  run('reset', '--hard', docs);
+
   // Additive new package needs no pause and sync chooses advance.
   const added = commit({ 'publishers/packages/beta.toml': makeRule({ repo: 'example/beta', repoId: 2, ownerId: 2 }) });
   assert.deepEqual(await needsPause(repo, docs), { kind: 'additive', needsPause: false });

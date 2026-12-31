@@ -254,7 +254,7 @@ await test('a unified library and CLI publish together and replay through the ex
   }, 'library', { path: 'src' });
   const pf = { version: '1.0.0', git: 'https://github.com/example/console', rev, sha256: 'b'.repeat(64) };
   const pfPath = 'packages/console/1.0.0.toml';
-  files['spore.lock'] = `format=2
+  files['spore.lock'] = `format="0.2"
 [roots.tool.packages.math]
 version="1.2.3"
 library="sha256:${library.sha256}"
@@ -309,7 +309,7 @@ platform="spore-package-v1:sha256:${pf.sha256}"
   assert.equal(record.targets.library.sha256, library.sha256);
   assert.equal(record.targets.tool.sha256, pin.targets.tool.sha256);
   for (const [kind, target] of Object.entries(record.targets)) {
-    const key = `v2/archives/${target['archive-sha256']}/math-1.2.3-${kind}.tar.gz`;
+    const key = `v0.2/archives/${target['archive-sha256']}/math-1.2.3-${kind}.tar.gz`;
     assert.equal(BigInt(objects.get(key).size), target['archive-size']);
   }
   s.snapshot(s.head, { ...s.files, [path]: render({ ...pin, yanked: true }) });
@@ -320,12 +320,37 @@ platform="spore-package-v1:sha256:${pf.sha256}"
 await test('a legacy submission cannot take a version already held by a unified release', async t => {
   const { authorize, publish, s } = await fixture(t);
   s.files['releases/math/1.2.3.toml'] = render({
-    format: 2n, version: '1.2.3', git: 'https://github.com/' + repository, rev, sha256: checksum,
+    format: '0.2', version: '1.2.3', git: 'https://github.com/' + repository, rev, sha256: checksum,
     targets: { library: { path: 'src', sha256: 'a'.repeat(64), 'archive-sha256': 'b'.repeat(64), 'archive-size': 128n } },
   });
   s.snapshot(s.base, s.files);
   const [code, grant] = await authorize();
   assert.equal(code, 200);
   assert.equal(await publish(grant), 422);
+  assert.ok(!s.grants.includes('write'));
+});
+
+await test('limits.toml bounds per-release v0.2 archive size and rejects malformed limits', async t => {
+  const registration = rule.replace('type="package"', 'targets=["library"]');
+  const files = {
+    ...source,
+    'spore.toml': source['spore.toml'].replace('type="package"', '[library]\npath="src"\n'),
+  };
+  const { authorize, publish, s, env, registry } = await fixture(t, { registration, files });
+  const objects = new Map();
+  env.ARCHIVES = {
+    put(key, body) { objects.set(key, body); return { size: body.length, checksums: { sha256: new Uint8Array(32) } }; },
+    head: key => objects.get(key),
+  };
+  for (const bad of ['max-archive-bytes = 0\n', 'max-archive-bytes = 1048576\nextra = 1\n']) {
+    s.snapshot(s.main, { ...registry, 'limits.toml': bad });
+    assert.equal((await authorize())[0], 422);
+  }
+  s.snapshot(s.main, { ...registry, 'limits.toml': 'max-archive-bytes = 100\n' });
+  const [code, grant] = await authorize();
+  assert.equal(code, 200);
+  assert.equal(await publish(grant), 422);
+  assert.equal(objects.size, 0);
+  assert.equal(s.writes.length, 0);
   assert.ok(!s.grants.includes('write'));
 });

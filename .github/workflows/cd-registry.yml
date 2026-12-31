@@ -95,7 +95,7 @@ jobs:
       - name: Smoke check live registry edge
         if: steps.detect.outputs.deploy == 'true'
         run: |
-          probe="https://registry.spore-lang.dev/v1/publish/packages/smoke-check/v0.0.0/0000000000000000000000000000000000000000"
+          probe="https://registry.spore-lang.dev/v0.1/publish/packages/smoke-check/v0.0.0/0000000000000000000000000000000000000000"
           code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' "$probe")
           echo "GET probe HTTP $code: $(cat /tmp/probe.json)"
           test "$code" = "404"

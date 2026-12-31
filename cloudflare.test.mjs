@@ -32,7 +32,7 @@ await test('only the registry domain serves production and previews cannot bind 
 await test('the built Worker verifies an OIDC submission through the private service and alarm', async t => {
   const rev = 'a'.repeat(40);
   const id = `tools/demo/v1.0.0/${rev}`;
-  const path = `/v1/publish/${id}`;
+  const path = `/v0.1/publish/${id}`;
   const runner = `export default {
     async fetch(request) {
       const path = new URL(request.url).pathname;

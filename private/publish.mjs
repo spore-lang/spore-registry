@@ -7,8 +7,26 @@ import { available, exact, requireValid as check, toml } from './validation.mjs'
 import { version } from './versions.mjs';
 
 export const scope = 'https://github.com/' + registry;
+export const defaultMaxArchiveBytes = 1_048_576n;
+const maxAllowedArchiveBytes = 64n << 20n;
 const githubLogin = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const positiveIntStr = /^[1-9]\d{0,19}$/;
+
+export function checkLimits(bytes) {
+  const limits = toml(bytes);
+  check(exact(limits, ['max-archive-bytes']) &&
+    typeof limits['max-archive-bytes'] === 'bigint' &&
+    limits['max-archive-bytes'] > 0n &&
+    limits['max-archive-bytes'] <= maxAllowedArchiveBytes,
+    'invalid registry limits');
+  return { maxArchiveBytes: limits['max-archive-bytes'] };
+}
+
+export async function readLimits(policy) {
+  return (await policy.entry('limits.toml'))
+    ? checkLimits(await policy.file('limits.toml'))
+    : { maxArchiveBytes: defaultMaxArchiveBytes };
+}
 
 export function checkScope(bytes, expected) {
   const config = toml(bytes);
@@ -23,9 +41,10 @@ export async function publisher(policy, subject, release, rev, target) {
   checkScope(await policy.file('publish.toml'), target);
   const bytes = await policy.file(`publishers/${subject}.toml`);
   const rule = registration(bytes, kind === 'tools');
+  const limits = await readLimits(policy);
   const expectedRef = expectedTagRef(rule, release);
   const expectedWorkflow = `${rule.repository}/.github/workflows/${rule.publish.workflow}@${expectedRef}`;
-  return { rule, name, subject, release, rev, target, expectedRef, expectedWorkflow };
+  return { rule, name, subject, release, rev, target, expectedRef, expectedWorkflow, limits };
 }
 
 export async function authorizeOidc(submission, jwt, { expectedAudience = audience } = {}) {
@@ -99,7 +118,8 @@ export async function verifyRelease(request, grant, index, source, load = depend
   const old = await index.record(`${destination}/${release}.toml`);
   const archives = new Map();
   const pin = rule.targets
-    ? await describeTargets(source, rule, name, release, targetCatalog(index, (dep, p) => legacyKind(load(p), dep, p)), archives)
+    ? await describeTargets(source, rule, name, release, targetCatalog(index, (dep, p) => legacyKind(load(p), dep, p)),
+      archives, { maxArchiveBytes: request.limits?.maxArchiveBytes ?? defaultMaxArchiveBytes })
     : await describe(await source.sources(rule), rule, name, release, rev, index);
   if (old) {
     check(!old.yanked && old.git === 'https://github.com/' + rule.repository && old.rev === rev &&

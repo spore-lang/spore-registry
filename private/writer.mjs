@@ -22,7 +22,7 @@ export async function openIndex(policy) {
     // Unrelated changes to main do not require a new authorization checkpoint.
     const previous = await policy.tree(approved);
     const current = await policy.directory('');
-    for (const name of ['publish.toml', 'publishers']) {
+    for (const name of ['publish.toml', 'limits.toml', 'publishers']) {
       available(same(previous.get(name), current.get(name)));
     }
   }

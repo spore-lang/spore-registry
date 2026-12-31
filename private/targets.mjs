@@ -16,7 +16,7 @@ function canonical(value) {
 
 async function readRoots(source) {
   const lock = toml(await source.file('spore.lock', { source: true }));
-  check(exact(lock, ['format', 'roots']) && lock.format === 2n && table(lock.roots) &&
+  check(exact(lock, ['format', 'roots']) && lock.format === '0.2' && table(lock.roots) &&
     exact(lock.roots.tool, ['packages']) && table(lock.roots.tool.packages), 'invalid tool lock');
   return lock.roots;
 }
@@ -38,7 +38,7 @@ export async function project(source, kind, descriptor, roots) {
     check(!target.exposes || target.exposes.every(has), 'missing library export');
   }
   files.set('target.json', encode(canonical(target)));
-  const digest = await checksum(files, `spore-${kind}-v2`);
+  const digest = await checksum(files, `spore-${kind}-v0.2`);
   check(!sha256 || sha256 === digest, 'target checksum mismatch');
   return { files, sha256: digest };
 }
@@ -131,7 +131,8 @@ export async function checkRoot(name, release, targets, kind, root, catalog) {
   }
 }
 
-export async function describeTargets(source, rule, name, release, catalog, archives) {
+export async function describeTargets(source, rule, name, release, catalog, archives, options = {}) {
+  const { maxArchiveBytes = 1_048_576n } = options;
   const bytes = await source.file('spore.toml', { source: true });
   const { package: pkg, ...targets } = toml(bytes);
   version(release);
@@ -141,11 +142,16 @@ export async function describeTargets(source, rule, name, release, catalog, arch
   check(Object.keys(targets).every(k => rule.targets.includes(k)), 'unregistered target');
   const roots = targets.tool ? await readRoots(source) : {};
   const inputs = new Map([['spore.toml', bytes]]);
+  let totalArchiveBytes = 0n;
   for (const kind of kinds) {
     const target = targets[kind];
     if (!target) { continue; }
     const { files, sha256 } = await project(source, kind, target, roots);
     const archive = await packTarget(pkg, kind, files);
+    totalArchiveBytes += BigInt(archive.bytes.length);
+    if (maxArchiveBytes !== null) {
+      check(totalArchiveBytes <= maxArchiveBytes, `release archives exceed ${maxArchiveBytes} bytes limit`);
+    }
     archives?.set(archive.key, archive.bytes);
     target.sha256 = sha256;
     target['archive-sha256'] = archive.sha256;
@@ -161,6 +167,6 @@ export async function describeTargets(source, rule, name, release, catalog, arch
     check(Object.hasOwn(targets, kind), 'unknown lock root');
     await checkRoot(name, release, targets, kind, root, catalog);
   }
-  return { format: 2n, version: release, git: 'https://github.com/' + rule.repository,
-    rev: source.commit, sha256: await checksum(inputs, 'spore-release-v2'), targets };
+  return { format: '0.2', version: release, git: 'https://github.com/' + rule.repository,
+    rev: source.commit, sha256: await checksum(inputs, 'spore-release-v0.2'), targets };
 }

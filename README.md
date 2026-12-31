@@ -3,7 +3,7 @@
 This repository is the Git index for [Spore](https://github.com/spore-lang/spore).
 Until [signed publication](PUBLISHING.md) is enabled, a release is published
 when its reviewed record lands on `main`. Git holds the index and upstream
-source history. V1 readers fetch source from Git. The [v2 delivery protocol](TARGETS.md#download-one-target)
+source history. V1 readers fetch source from Git. The [v0.2 delivery protocol](TARGETS.md#download-one-target)
 provides a separate `.tar.gz` source archive for each target.
 
 ## Find and use a package

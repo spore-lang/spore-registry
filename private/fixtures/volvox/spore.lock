@@ -1,10 +1,10 @@
-format = 2
+format = "0.2"
 
 [roots.library.packages]
 
 [roots.tool.packages.volvox]
 version = "1.0.0"
-library = "sha256:123b06e16dcc4995c4ff71808c5de3a3caf099c6de7ae7fc114d54ef761e4bee"
+library = "sha256:6cbdabdc2c51ada08bb4d30dfb4361e3d92f23bc252142a3eb2887808f622d32"
 
 [roots.tool.packages.basic-cli]
 version = "0.0.1-alpha.3"

@@ -1,4 +1,4 @@
-# Trusted publication v1 (GitHub Actions OIDC)
+# Trusted publication v0.1 (GitHub Actions OIDC)
 
 This protocol is opt-in. Check `main` for [the activation marker](#activation-and-hosting).
 A release tag triggers a registered GitHub Actions workflow, which requests a
@@ -10,7 +10,7 @@ long-lived signing key or API token.
 
 Review names, repository ownership, roles and the trusted GitHub Actions workflow
 on `main`. For [unified packages](TARGETS.md), register the allowed targets together
-under `publishers/packages/`. The single-role v1 registration for a library in
+under `publishers/packages/`. The single-role v0.1 registration for a library in
 `publishers/packages/math.toml` looks like this:
 
 ```toml
@@ -130,7 +130,7 @@ jobs:
             | jq -r .value)
           curl -fsSL -X POST \
             -H "Authorization: Bearer $jwt" \
-            "https://registry.spore-lang.dev/v1/publish/packages/<name>/v${version}/${GITHUB_SHA}"
+            "https://registry.spore-lang.dev/v0.1/publish/packages/<name>/v${version}/${GITHUB_SHA}"
 ```
 
 Keep the commit reachable under its permanent release tag. Do not move a tag or
@@ -138,7 +138,7 @@ retarget a version.
 
 ## What is verified
 
-`POST https://registry.spore-lang.dev/v1/publish/<subject>/v<version>/<rev>`
+`POST https://registry.spore-lang.dev/v0.1/publish/<subject>/v<version>/<rev>`
 carries `Authorization: Bearer <OIDC_JWT>` with an empty body (GET the same URL
 without credentials to poll receipt status). The private runner verifies:
 
@@ -204,9 +204,11 @@ to the private runner. Downloads share a rate-limit key separate from
 submission and polling. They require no GitHub access and continue during
 publication pauses.
 
-For a signed v2 release the runner constructs one archive per target from
-verified source blobs. After validating the signature, source digest and
-lock, it conditionally creates each object at its download path (without the
+For a signed v0.2 release the runner constructs one archive per target from
+verified source blobs. The combined compressed size of all archives in one
+release must stay within `max-archive-bytes` in [limits.toml](limits.toml)
+(default `1048576` bytes / 1 MiB). After validating the signature, source digest
+and lock, it conditionally creates each object at its download path (without the
 leading slash). It checks the stored SHA-256 and byte count before requesting
 an index write. A retry can reuse identical objects. Storage failures are
 retryable and conflicting objects are never overwritten.
@@ -268,9 +270,9 @@ node publish.mjs registry.git tools/calc 1.2.3 "$oid"          # verify only
 node publish.mjs registry.git tools/calc 1.2.3 "$oid" --apply  # append locally
 ```
 
-For a v2 request, use `packages/NAME` for every combination of targets.
+For a v0.2 request, use `packages/NAME` for every combination of targets.
 Verification alone writes no files. With `--apply` the local runner stages
-the same tarballs under `registry.git/v2/archives/<archive-sha256>/`
+the same tarballs under `registry.git/v0.2/archives/<archive-sha256>/`
 before updating the index. This mirrors the public URL layout outside the
 Git tree and requires no cloud credentials.
 
@@ -313,10 +315,10 @@ cannot undo a stale write. Distinguish strictly additive registrations from
 policy mutations on an active registry:
 
 - **Strictly additive additions** (only adding a brand-new registration whose
-  name has no prior releases on `index`, without altering `publish.toml` or any
-  existing registration): review and merge on `main` without pausing `index`,
-  then append a same-tree `Advance policy` checkpoint pointing at the merged
-  `main` commit.
+  name has no prior releases on `index`, without altering `publish.toml`,
+  `limits.toml`, or any existing registration): review and merge on `main`
+  without pausing `index`, then append a same-tree `Advance policy` checkpoint
+  pointing at the merged `main` commit.
 - **Any mutation, removal, revocation, activation or catalog change**:
 
   1. Advance `index` by one single-parent, same-tree `Pause publication` commit
@@ -404,9 +406,10 @@ This is not a global quota: anonymous source REST requests share GitHub's IP
 budget. The runner also backs off other requests in the same isolate. Monitor
 private 429 responses and failed receipts. The service bounds API responses to
 2 MiB, each snapshot to 8 MiB of selected blobs, 128 directory listings and
-16,384 entries, and a source to 128 files. Check the limits and request latency
-against real traffic before activation. These are hosting limits, not new index
-fields.
+16,384 entries, a source to 128 files, and per-release v0.2 archive bytes to
+`max-archive-bytes` in [limits.toml](limits.toml). Check the limits and request
+latency against real traffic before activation. These are hosting limits, not
+new index fields.
 
 1. Verify that a released client supports the branch switch and POST. Protect
    `index` against deletion and non-fast-forward updates **before** seeding it.

@@ -285,7 +285,7 @@ await test('review rejects legacy maintainers directory and rehearse advances on
 
 const read = name => readFileSync(new URL('./fixtures/volvox/' + name, import.meta.url), 'utf8');
 
-await test('v2 releases survive a v1 dependency withdrawal and remain immutable in full review', async t => {
+await test('v0.2 releases survive a v1 dependency withdrawal and remain immutable in full review', async t => {
   const source = repository(t);
   const pf = { repository: 'example/basic-cli', type: 'platform' };
   const legacy = source.commit({
@@ -320,8 +320,8 @@ await test('v2 releases survive a v1 dependency withdrawal and remain immutable 
   const bare = join(offline.repo, '.git');
   const publish = apply => rehearse(bare, 'packages/volvox', '1.0.0', rev, { 'local-source': source.repo, apply });
   assert.equal(await publish(false), 'verified');
-  assert.equal(existsSync(join(bare, 'v2')), false);
-  const destination = kind => join(bare, 'v2', 'archives', result.targets[kind]['archive-sha256'],
+  assert.equal(existsSync(join(bare, 'v0.2')), false);
+  const destination = kind => join(bare, 'v0.2', 'archives', result.targets[kind]['archive-sha256'],
     `volvox-1.0.0-${kind}.tar.gz`);
   const tip = resolve(bare, 'index');
   mkdirSync(dirname(destination('tool')), { recursive: true });
@@ -353,4 +353,44 @@ await test('v2 releases survive a v1 dependency withdrawal and remain immutable 
   await assert.rejects(audit(repo, undefined, fetch), /metadata/);
   commit({ [record]: text, 'tools/volvox/1.0.0.toml': render({ ...pin, version: '1.0.0', directory: '' }) });
   await assert.rejects(audit(repo, published, assert.fail), /duplicate release/);
+});
+
+await test('limits.toml validates schema and bounds per-release v0.2 archives in audit and rehearse', async t => {
+  const source = repository(t);
+  const rev = source.commit({
+    'spore.toml': '[package]\nname="volvox"\nversion="1.0.0"\n[library]\npath="src"\nexposes=["volvox"]\n',
+    'src/volvox.sp': read('src/volvox.sp'),
+  });
+  source.run('tag', 'v1.0.0', rev);
+  const { rule } = publisher();
+  const auth = rule.replace('example/math', 'example/volvox').replace('type="package"', 'targets=["library"]');
+  const { repo, run, commit } = repository(t);
+  const base = commit({
+    'config.toml': 'format=1',
+    'limits.toml': 'max-archive-bytes = 1048576\n',
+    'publishers/packages/volvox.toml': auth,
+  });
+  assert.equal(await audit(repo, base), 0);
+  for (const bad of ['max-archive-bytes = 0\n', 'max-archive-bytes = 1048576\nextra = 1\n']) {
+    commit({ 'limits.toml': bad });
+    await assert.rejects(audit(repo, base), /invalid registry limits/);
+  }
+  run('reset', '--hard', base);
+  const catalog = targetCatalog(new Checkout(repo, base), () => assert.fail());
+  const pin = await describeTargets(new Checkout(source.repo, rev), registration(encode(auth), false),
+    'volvox', '1.0.0', catalog);
+  const fetch = (_, sha, verify) => verify(new Checkout(source.repo, sha));
+  const overLimit = commit({ 'limits.toml': 'max-archive-bytes = 100\n', 'releases/volvox/1.0.0.toml': render(pin) });
+  await assert.rejects(audit(repo, base, fetch), /exceed 100 bytes limit/);
+  run('reset', '--hard', overLimit);
+  const tight = commit({ 'releases/volvox/1.0.0.toml': null, 'publish.toml': 'format=1\nregistry="local"\n' });
+  run('branch', 'index');
+  run('config', 'core.bare', 'true');
+  const bare = join(repo, '.git');
+  await assert.rejects(
+    rehearse(bare, 'packages/volvox', '1.0.0', rev, { 'local-source': source.repo, apply: false }),
+    /exceed 100 bytes limit/,
+  );
+  assert.equal(existsSync(join(bare, 'v0.2')), false);
+  assert.equal(resolve(bare, 'index'), tight);
 });

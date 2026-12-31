@@ -50,7 +50,7 @@ await test('invalid token crosses the real service binding without creating a re
   t.after(() => server.close());
   await server.listen();
   const rev = 'a'.repeat(40);
-  const path = `/v1/publish/packages/math/v1.0.0/${rev}`;
+  const path = `/v0.1/publish/packages/math/v1.0.0/${rev}`;
   const response = await server.fetch(path, {
     method: 'POST', headers: { Authorization: 'Bearer not-a-jwt' },
   });

@@ -12,7 +12,7 @@ volvox 1.0.0 / tool ───┬► volvox 1.0.0 / library
 
 The registry implements verification, archiving, publication, delivery and audit.
 The example is a test vector and leaves `volvox` unregistered. Spore
-0.0.1-alpha.4 understands only [v1](README.md#git-index-v1). A v2 client needs
+0.0.1-alpha.4 understands only [v1](README.md#git-index-v1). A v0.2 client needs
 target selection, the lock rules below and [archive verification](#download-one-target).
 
 ## Author a package
@@ -64,11 +64,11 @@ A tool requires a committed [`spore.lock`](private/fixtures/volvox/spore.lock).
 The tool root of this example pins both its own library and a v1 platform.
 
 ```toml
-format = 2
+format = "0.2"
 
 [roots.tool.packages.volvox]
 version = "1.0.0"
-library = "sha256:123b06e16dcc4995c4ff71808c5de3a3caf099c6de7ae7fc114d54ef761e4bee"
+library = "sha256:6cbdabdc2c51ada08bb4d30dfb4361e3d92f23bc252142a3eb2887808f622d32"
 
 [roots.tool.packages.basic-cli]
 version = "0.0.1-alpha.3"
@@ -116,11 +116,12 @@ and submit the [existing signed request](PUBLISHING.md#what-is-signed).
 The tag binds the source commit, registration digest and aggregate digest.
 
 The writer verifies all targets before appending a single immutable
-`releases/volvox/1.0.0.toml`. The record contains `format = 2`, `version`,
+`releases/volvox/1.0.0.toml`. The record contains `format = "0.2"`, `version`,
 `git`, `rev`, aggregate `sha256` and one `[targets.KIND]` per declared
 target. Each target repeats its source descriptor and adds `sha256` for the
 logical contents, `archive-sha256` for the compressed bytes and `archive-size`
-for their exact length in bytes.
+for their exact length in bytes. Combined compressed archives for a release must
+not exceed `max-archive-bytes` in [limits.toml](limits.toml) (1 MiB by default).
 The path supplies the package name. Withdrawing the version sets the
 top-level `yanked = true` for all targets. A change to any target requires
 a new package version. Choose the version bump that covers the largest
@@ -141,7 +142,7 @@ Take the name, version, role and archive digest from a trusted index snapshot.
 For the public registry, use `GET` or `HEAD` at this path with no query.
 
 ```text
-https://registry.spore-lang.dev/v2/archives/<archive-sha256>/<name>-<version>-<role>.tar.gz
+https://registry.spore-lang.dev/v0.2/archives/<archive-sha256>/<name>-<version>-<role>.tar.gz
 ```
 
 A successful response serves `application/gzip` with no HTTP content encoding.
@@ -159,7 +160,7 @@ volvox-1.0.0-library.tar.gz          volvox-1.0.0-tool.tar.gz
 
 The projected `spore.toml` has only `[package]` and the selected target,
 including its dependencies. A platform uses the same layout as a library.
-The tool's projected `spore.lock` has `format = 2` and only `[roots.tool]`.
+The tool's projected `spore.lock` has `format = "0.2"` and only `[roots.tool]`.
 Follow the release record and this lock to resolve siblings. The tool archive
 contains neither a copy of the library nor a bundled platform.
 
@@ -183,10 +184,10 @@ domain strings and files. All paths are relative to the repository root.
 
 | Domain | Inputs |
 | --- | --- |
-| `spore-library-v2` | `target.json` and the library modules |
-| `spore-platform-v2` | `target.json` and the platform modules |
-| `spore-tool-v2` | `target.json`, `tool.lock.json` and the tool modules |
-| `spore-release-v2` | Original `spore.toml` bytes plus one file named for each role containing its 64 lowercase hex digest bytes |
+| `spore-library-v0.2` | `target.json` and the library modules |
+| `spore-platform-v0.2` | `target.json` and the platform modules |
+| `spore-tool-v0.2` | `target.json`, `tool.lock.json` and the tool modules |
+| `spore-release-v0.2` | Original `spore.toml` bytes plus one file named for each role containing its 64 lowercase hex digest bytes |
 
 The JSON files are synthetic. Omit the three index-only fields `sha256`,
 `archive-sha256` and `archive-size`. Serialize the remaining target descriptor

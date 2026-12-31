@@ -1,5 +1,5 @@
 // Only this immutable, digest-qualified path is reachable through the public edge.
-export const archiveRoute = /^\/v2\/archives\/([a-f0-9]{64})\/(?=.{1,255}$)([a-z][a-z0-9_-]*-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:library|tool|platform)\.tar\.gz)$/;
+export const archiveRoute = /^\/v0\.2\/archives\/([a-f0-9]{64})\/(?=.{1,255}$)([a-z][a-z0-9_-]*-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-(?:library|tool|platform)\.tar\.gz)$/;
 
 function matches(object, digest) {
   const bytes = object?.checksums?.sha256;

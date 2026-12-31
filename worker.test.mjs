@@ -4,7 +4,7 @@ import worker, { Submission } from './worker.mjs';
 
 const rev = 'a'.repeat(40);
 const id = `packages/math/v1.2.3/${rev}`;
-const url = `https://registry.example/v1/publish/${id}`;
+const url = `https://registry.example/v0.1/publish/${id}`;
 const ok = () => new Response(null, { status: 204 });
 const granted = () => new Response('signed-grant', { status: 200 });
 const reject = () => Response.json({ message: 'tag moved' }, { status: 422 });
@@ -277,7 +277,7 @@ await test('an explicit retry can resume after outage, but not undo a rejection'
 });
 
 await test('GET and HEAD share an archive budget and forward no caller credentials or receipt traffic', async () => {
-  const path = '/v2/archives/' + 'f'.repeat(64) + '/basic-cli-0.0.1-alpha.3-platform.tar.gz';
+  const path = '/v0.2/archives/' + 'f'.repeat(64) + '/basic-cli-0.0.1-alpha.3-platform.tar.gz';
   const budgets = [];
   const calls = [];
   const env = {
@@ -288,6 +288,12 @@ await test('GET and HEAD share an archive budget and forward no caller credentia
   const request = (method, suffix = '') => worker.fetch(new Request('https://registry.example' + path + suffix, {
     method, headers: { Authorization: 'sensitive', 'CF-Connecting-IP': '192.0.2.1' },
   }), env);
+  assert.equal((await worker.fetch(new Request(`https://registry.example/v1/publish/${id}`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': '192.0.2.1' },
+  }), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://registry.example' + path.replace('/v0.2/', '/v2/'), {
+    headers: { 'CF-Connecting-IP': '192.0.2.1' },
+  }), env)).status, 404);
   assert.equal((await request('POST')).status, 405);
   assert.equal((await request('GET', '?url=elsewhere')).status, 404);
   assert.equal((await request('GET')).status, 200);

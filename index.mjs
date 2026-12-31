@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { checkFormat, describe, registration } from './private/catalog.mjs';
 import { Checkout, git, resolve, withSource } from './private/checkout.mjs';
-import { checkScope, scope } from './private/publish.mjs';
+import { checkScope, readLimits, scope } from './private/publish.mjs';
 import { kinds, namePattern } from './private/manifest.mjs';
 import { describeTargets, legacyKind, legacyRole, targetCatalog } from './private/targets.mjs';
 import { catalogs, releasePath, render, repository } from './private/record.mjs';
@@ -10,7 +10,7 @@ import { decode, requireValid as check, same, toml } from './private/validation.
 
 const resetBase = 'b4dd4be9d21a9081de1dbcbfd4f5f706b66028ad';
 const catalogPaths = ['config.toml', ...catalogs];
-export const policyPaths = ['publish.toml', 'publishers', 'maintainers'];
+export const policyPaths = ['publish.toml', 'limits.toml', 'publishers', 'maintainers'];
 const reserved = new Set(['spore', 'sporec', 'sporex', 'sp', 'spc', 'spx', 'std', 'builtin', 'spore-registry', 'spore-lsp']);
 
 // Fold separators for conflicts only, never for lookups, signed subjects or pins.
@@ -43,6 +43,7 @@ function claim(names, kind, name, source) {
 async function review(head) {
   const enabled = Boolean(await head.entry('publish.toml'));
   if (enabled) { checkScope(await head.file('publish.toml'), scope); }
+  const limits = await readLimits(head);
   check(!await head.entry('maintainers'), 'legacy maintainers directory is removed under OIDC publishing');
   const names = new Map();
   for (const kind of (await head.directory('publishers')).keys()) {
@@ -54,7 +55,7 @@ async function review(head) {
       claim(names, kind, name, rule);
     }
   }
-  return { enabled, names };
+  return { enabled, names, limits };
 }
 
 export async function records(snapshot, names = new Map()) {
@@ -103,7 +104,7 @@ function treeEntries(snapshot, paths) {
 }
 
 export function isAdditivePolicy(head, base, live = new Map()) {
-  if (!matchesTree(head, base, ['publish.toml', 'maintainers'])) { return false; }
+  if (!matchesTree(head, base, ['publish.toml', 'limits.toml', 'maintainers'])) { return false; }
   const before = treeEntries(base, ['publishers']);
   const after = treeEntries(head, ['publishers']);
   for (const [path, entry] of before) {
@@ -227,7 +228,8 @@ export async function audit(repo, ref, fetch = withSource, options = {}) {
     if (entry.targets) {
       const rule = { repository: repository(entry.git, entry.rev), targets: kinds };
       const pin = await fetch(entry.git, entry.rev, source =>
-        describeTargets(source, rule, path.split('/')[1], entry.version, targets));
+        describeTargets(source, rule, path.split('/')[1], entry.version, targets, undefined,
+          { maxArchiveBytes: previous ? policy.limits.maxArchiveBytes : null }));
       check(same(pin, expected), `metadata does not match source: ${path}`);
     } else {
       const [actual, pin, manifest] = await fetch(entry.git, entry.rev, source =>

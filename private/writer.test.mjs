@@ -64,6 +64,11 @@ await test('a pause invalidates in-flight mutations; policy changes require a fr
   s.main = '3'.repeat(40);
   s.snapshot(s.main, { README: 'docs' });
   await assert.rejects(openIndex(policy(s)), /unavailable/);
+  s.message = `Policy: ${'1'.repeat(40)}`;
+  s.main = '4'.repeat(40);
+  s.snapshot(s.main, { ...original, 'limits.toml': 'max-archive-bytes = 2048\n' });
+  await assert.rejects(openIndex(policy(s)), /unavailable/);
+  s.main = '3'.repeat(40);
   s.message = `Policy: ${s.main}\nPolicy: ${s.main}`;
   await assert.rejects(openIndex(policy(s)), /unavailable/);
 });

@@ -8,7 +8,7 @@ export const repositoryPattern = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A
 export const ascii = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 export function render(pin) {
-  if (pin.format === 2n) { return stringify(pin); }
+  if (pin.format === '0.2') { return stringify(pin); }
   const { version: release, git, rev, sha256, directory, yanked, dependencies = {} } = pin;
   const fields = { version: release, git, rev, sha256, directory, yanked };
   const lines = Object.entries(fields).filter(([, v]) => v !== undefined).map(([k, v]) => `${k} = ${JSON.stringify(v)}`);
@@ -37,7 +37,7 @@ export function releasePath(subject, pin) {
   version(pin.version);
   repository(pin.git, pin.rev);
   requireValid(typeof pin.sha256 === 'string' && /^[a-f0-9]{64}$/.test(pin.sha256), 'invalid release digest');
-  if (pin.format === 2n) {
+  if (pin.format === '0.2') {
     requireValid(kind === 'packages' && exact(pin, ['format', 'version', 'git', 'rev', 'sha256', 'targets']),
       'invalid package release');
     validateTargets(name, pin.targets, true);

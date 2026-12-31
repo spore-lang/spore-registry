@@ -12,7 +12,7 @@ export async function packTarget({ name, version }, kind, files) {
   const read = key => JSON.parse(decode(files.get(key)));
   members.set('spore.toml', encode(stringify({ package: { name, version }, [kind]: read('target.json') })));
   if (kind === 'tool') {
-    members.set('spore.lock', encode(stringify({ format: 2n, roots: { tool: read('tool.lock.json') } })));
+    members.set('spore.lock', encode(stringify({ format: '0.2', roots: { tool: read('tool.lock.json') } })));
   }
   const entries = [...members.keys()].sort(ascii).map(path => {
     const body = members.get(path);
@@ -23,5 +23,5 @@ export async function packTarget({ name, version }, kind, files) {
   // Pin the encoder and its parameters for identical bytes under Node and workerd.
   const bytes = gzipSync(await packTar(entries), { level: 9, mtime: 0 });
   const sha256 = await hash('SHA-256', bytes);
-  return { key: `v2/archives/${sha256}/${stem}.tar.gz`, bytes, sha256 };
+  return { key: `v0.2/archives/${sha256}/${stem}.tar.gz`, bytes, sha256 };
 }
