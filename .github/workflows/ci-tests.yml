@@ -20,6 +20,8 @@ jobs:
     concurrency:
       group: index-checkpoint
       cancel-in-progress: false
+    outputs:
+      paused: ${{ steps.pause.outputs.paused }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,17 +43,20 @@ jobs:
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
       - name: Mint checkpoint GitHub App token
         id: app-token
-        if: steps.classify.outputs.kind == 'mutating' && vars.INDEX_CHECKPOINT_APP_ID != ''
+        if: steps.classify.outputs.kind == 'mutating' && vars.INDEX_CHECKPOINT_CLIENT_ID != ''
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ vars.INDEX_CHECKPOINT_APP_ID }}
+          client-id: ${{ vars.INDEX_CHECKPOINT_CLIENT_ID }}
           private-key: ${{ secrets.INDEX_CHECKPOINT_PRIVATE_KEY }}
           permission-contents: write
       - name: Pause publication on protected index
+        id: pause
         if: steps.classify.outputs.kind == 'mutating' && steps.app-token.outputs.token != ''
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node policy.mjs pause --idempotent --retry 3
+        run: |
+          node policy.mjs pause --idempotent --retry 3
+          echo "paused=true" >> "$GITHUB_OUTPUT"
 
   index:
     name: Verify package index
@@ -94,3 +99,36 @@ jobs:
           pnpm exec vp build private --config ./vite.config.ts --mode publish
           (cd private && ../node_modules/.bin/cf deploy --prebuilt --mode publish --dry-run --no-provision)
           node --test private/cloudflare.integration.mjs
+
+  rollback-pause:
+    name: Rollback index pause on failed merge check
+    needs: [pause, index]
+    if: always() && github.event_name == 'merge_group' && needs.pause.outputs.paused == 'true' && needs.index.result != 'success' && vars.INDEX_CHECKPOINT_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: index-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '12.26.0'
+      - run: pnpm --dir private install --frozen-lockfile --ignore-scripts
+      - name: Mint checkpoint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.INDEX_CHECKPOINT_CLIENT_ID }}
+          private-key: ${{ secrets.INDEX_CHECKPOINT_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Resume index back to current main
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node policy.mjs rollback-pause --retry 3

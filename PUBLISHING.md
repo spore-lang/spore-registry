@@ -342,7 +342,7 @@ node policy.mjs resume --idempotent --dry-run  # after merging while paused
 Omit `--dry-run` to apply with `GITHUB_TOKEN` or `gh auth token`.
 
 With GitHub Merge Queue enabled on `main` (`max_entries_to_build = 1`) and a
-dedicated checkpoint GitHub App (`INDEX_CHECKPOINT_APP_ID` variable +
+dedicated checkpoint GitHub App (`INDEX_CHECKPOINT_CLIENT_ID` variable +
 `INDEX_CHECKPOINT_PRIVATE_KEY` secret, added to `index-writers` independently
 of the release writer App):
 
@@ -351,10 +351,12 @@ of the release writer App):
 2. `merge_group` (`checks_requested`) runs `policy.mjs pause --idempotent` only
    for mutating policy changes (brand-new additive packages skip pause), then
    enforces strict `node index.mjs --base "$BASE"` before merge.
-3. If a queued PR fails or is evicted (`merge_group` `destroyed` with
-   `reason != merged`), [cd-registry.yml](.github/workflows/cd-registry.yml)
-   runs `policy.mjs rollback-pause` under the shared `index-checkpoint`
-   concurrency lock to resume `index` back to `origin/main`.
+3. If `Verify package index` fails or is cancelled during `merge_group`, the
+   `rollback-pause` job in [ci-tests.yml](.github/workflows/ci-tests.yml) runs
+   `policy.mjs rollback-pause` under the shared `index-checkpoint` concurrency
+   lock to resume `index` back to `origin/main` (and `workflow_dispatch` in
+   [cd-registry.yml](.github/workflows/cd-registry.yml) provides a one-click
+   `rollback-pause` fallback if a PR is dequeued after passing CI).
 4. On `push` to `main`, [cd-registry.yml](.github/workflows/cd-registry.yml)
    re-deploys `spore-registry-runner` (`--mode publish`) then `spore-registry`
    whenever Worker runtime files changed (using `CLOUDFLARE_API_TOKEN` /

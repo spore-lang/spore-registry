@@ -1,9 +1,6 @@
 name: CD - Registry Policy & Workers
 
 on:
-  merge_group:
-    branches: [main]
-    types: [destroyed]
   push:
     branches: [main]
   workflow_dispatch:
@@ -21,46 +18,14 @@ on:
           - pause
           - resume
           - advance
+          - rollback-pause
 
 permissions:
   contents: read
 
 jobs:
-  rollback-pause:
-    name: Rollback index pause on queue eviction
-    if: github.event_name == 'merge_group' && github.event.reason != 'merged' && vars.INDEX_CHECKPOINT_APP_ID != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: index-checkpoint
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: '12.26.0'
-      - run: pnpm --dir private install --frozen-lockfile --ignore-scripts
-      - name: Mint checkpoint GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          app-id: ${{ vars.INDEX_CHECKPOINT_APP_ID }}
-          private-key: ${{ secrets.INDEX_CHECKPOINT_PRIVATE_KEY }}
-          permission-contents: write
-      - name: Resume index back to current main
-        env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: node policy.mjs rollback-pause --retry 3
-
   deploy-and-sync:
     name: Deploy Workers (if changed) & sync index checkpoint
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -138,10 +103,10 @@ jobs:
 
       - name: Mint checkpoint GitHub App token
         id: app-token
-        if: vars.INDEX_CHECKPOINT_APP_ID != ''
+        if: vars.INDEX_CHECKPOINT_CLIENT_ID != ''
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          app-id: ${{ vars.INDEX_CHECKPOINT_APP_ID }}
+          client-id: ${{ vars.INDEX_CHECKPOINT_CLIENT_ID }}
           private-key: ${{ secrets.INDEX_CHECKPOINT_PRIVATE_KEY }}
           permission-contents: write
 
