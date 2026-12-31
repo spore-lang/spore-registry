@@ -5,5 +5,5 @@ type = "application"
 directory = "examples/sprout"
 
 [publish]
-workflow = "release.yml"
+workflow = "cd-release.yml"
 tag-prefix = "sprout-v"

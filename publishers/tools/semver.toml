@@ -5,5 +5,5 @@ type = "application"
 directory = "examples/semver"
 
 [publish]
-workflow = "release.yml"
+workflow = "cd-release.yml"
 tag-prefix = "semver-v"

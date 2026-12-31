@@ -5,5 +5,5 @@ type = "application"
 directory = "examples/utf8check"
 
 [publish]
-workflow = "release.yml"
+workflow = "cd-release.yml"
 tag-prefix = "utf8check-v"
