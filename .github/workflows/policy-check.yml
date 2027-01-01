@@ -14,49 +14,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  title:
-    if: github.event_name == 'pull_request'
-    name: PR title
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  pr-message:
     permissions:
       contents: read
       pull-requests: read
+    if: github.event_name == 'pull_request'
+    name: PR message
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out PR policy files from base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: |
+            .github/pull_request_template.md
+          sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Read current PR metadata
+        id: pr
+        uses: octokit/request-action@b91aabaa861c777dcdb14e2387e30eddf04619ae # v3.0.0
+        with:
+          route: GET /repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Check PR title
-        if: github.event.pull_request.user.login != 'renovate[bot]'
         uses: zendev-lab/zendev/actions/validate-title@66d020624b6d3e318c3e5c26acab29458998b74d # v0.6.0
         with:
-          text: ${{ github.event.pull_request.title }}
+          text: ${{ fromJSON(steps.pr.outputs.data).title }}
           profile: zendev
-
-  body:
-    if: github.event_name == 'pull_request'
-    name: PR body
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Check PR body
         if: github.event.pull_request.user.login != 'renovate[bot]'
         uses: zendev-lab/zendev/actions/validate-body@66d020624b6d3e318c3e5c26acab29458998b74d # v0.6.0
         with:
-          body: ${{ github.event.pull_request.body }}
-          template: .github/pull_request_template.md
+          body: ${{ fromJSON(steps.pr.outputs.data).body }}
 
   required:
     name: All Required Checks Passed (Policy)
-    needs: [title, body]
+    needs: [pr-message]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -64,4 +62,4 @@ jobs:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
-          allowed-skips: ${{ github.event_name == 'merge_group' && 'title,body' || '' }}
+          allowed-skips: ${{ github.event_name == 'merge_group' && 'pr-message' || '' }}
