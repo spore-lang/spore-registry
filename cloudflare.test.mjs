@@ -29,18 +29,27 @@ await test('only the registry domain serves production and previews cannot bind 
   assert.throws(() => config({ isPreview: true, mode: 'production' }), /Previews/);
 });
 
-await test('the built Worker verifies a submission through the private service and alarm', async t => {
-  const oid = 'a'.repeat(40);
-  const id = `spore/tools/demo/v1.0.0/${oid}`;
-  const path = `/v1/publish/${id}`;
+await test('the built Worker verifies an OIDC submission through the private service and alarm', async t => {
+  const rev = 'a'.repeat(40);
+  const id = `tools/demo/v1.0.0/${rev}`;
+  const path = `/v0.1/publish/${id}`;
   const runner = `export default {
     async fetch(request) {
       const path = new URL(request.url).pathname;
-      if (request.method !== 'POST' || await request.text() !== 'proof') {
-        return Response.json({ message: 'bad proof' }, { status: 422 });
+      const body = await request.text();
+      if (request.method !== 'POST') {
+        return Response.json({ message: 'bad method' }, { status: 405 });
       }
-      if (path === '/authorize/${id}') return new Response(null, { status: 204 });
-      if (path === '/publish/${id}') return Response.json({ message: 'tag moved' }, { status: 422 });
+      if (path === '/authorize/${id}') {
+        return body === 'oidc-jwt'
+          ? new Response('hmac-grant', { status: 200 })
+          : Response.json({ message: 'bad token' }, { status: 422 });
+      }
+      if (path === '/publish/${id}') {
+        return body === 'hmac-grant'
+          ? Response.json({ message: 'tag moved' }, { status: 422 })
+          : Response.json({ message: 'bad grant' }, { status: 422 });
+      }
       return new Response(null, { status: 404 });
     },
   };`;
@@ -55,21 +64,21 @@ await test('the built Worker verifies a submission through the private service a
   const server = createTestServer({ remoteBindings: false, workers: [{ projectDir: './' }, { miniflareConfig }] });
   t.after(() => server.close());
   await server.listen();
-  const send = body => server.fetch(path, {
-    method: 'POST', body, headers: { 'Content-Type': 'application/pgp-signature' },
+  const send = token => server.fetch(path, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal((await server.fetch(`${path}?source=other`, { method: 'POST' })).status, 404);
   assert.equal((await server.fetch(path, { method: 'DELETE' })).status, 405);
   assert.equal((await send('invalid')).status, 422);
   assert.equal((await server.fetch(path)).status, 404);
-  const response = await send('proof');
+  const response = await send('oidc-jwt');
   assert.equal(response.status, 202);
-  assert.deepEqual(await response.json(), { oid, status: 'accepted' });
+  assert.deepEqual(await response.json(), { rev, status: 'accepted' });
   let result = await server.fetch(path);
   for (let i = 0; i < 10 && result.status === 202; i++) {
     await setTimeout(500);
     result = await server.fetch(path);
   }
   assert.equal(result.status, 422);
-  assert.deepEqual(await result.json(), { oid, status: 'rejected', message: 'tag moved' });
+  assert.deepEqual(await result.json(), { rev, status: 'rejected', message: 'tag moved' });
 });

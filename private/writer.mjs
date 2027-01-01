@@ -3,6 +3,9 @@ import { installationToken } from './github.mjs';
 import { releasePath, render } from './record.mjs';
 import { available, requireValid } from './validation.mjs';
 
+const actorPattern = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38} \([0-9]{1,20}\)$/;
+const workflowRefPattern = /^\P{Cc}{1,512}$/u;
+
 function same(a, b) {
   return a?.sha === b?.sha && a?.mode === b?.mode && a?.type === b?.type;
 }
@@ -19,7 +22,7 @@ export async function openIndex(policy) {
     // Unrelated changes to main do not require a new authorization checkpoint.
     const previous = await policy.tree(approved);
     const current = await policy.directory('');
-    for (const name of ['publish.toml', 'publishers', 'maintainers']) {
+    for (const name of ['publish.toml', 'limits.toml', 'publishers']) {
       available(same(previous.get(name), current.get(name)));
     }
   }
@@ -53,10 +56,10 @@ const mutation = `mutation Publish($input: CreateCommitOnBranchInput!) {
   createCommitOnBranch(input: $input) { commit { oid parents(first: 2) { nodes { oid } } } }
 }`;
 
-export async function append(secret, policy, index, { subject, pin, tag, signer }) {
+export async function append(secret, policy, index, { subject, pin, workflow, actor }) {
   const path = releasePath(subject, pin);
-  requireValid(typeof tag === 'string' && oid.test(tag) && typeof signer === 'string' &&
-    /^[A-F0-9]{40}$/.test(signer), 'invalid publication receipt');
+  requireValid(typeof workflow === 'string' && workflowRefPattern.test(workflow) &&
+    typeof actor === 'string' && actorPattern.test(actor), 'invalid publication receipt');
   // FileAddition can replace an existing file. Prove absence at the exact CAS base.
   requireValid(!await index.entry(path), 'release already exists');
   const { commit: base, reader } = index;
@@ -64,7 +67,7 @@ export async function append(secret, policy, index, { subject, pin, tag, signer 
   const content = render(pin);
   const input = {
     branch: { repositoryNameWithOwner: registry, branchName: 'index' }, expectedHeadOid: base,
-    message: { headline: `Publish ${path}`, body: `Policy: ${main}\nTag: ${tag}\nSigner: ${signer}` },
+    message: { headline: `Publish ${path}`, body: `Policy: ${main}\nWorkflow: ${workflow}\nActor: ${actor}` },
     fileChanges: { additions: [{ path, contents: btoa(content) }] },
   };
   await unchanged(main, base, reader);

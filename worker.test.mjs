@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker, { Submission } from './worker.mjs';
 
-const oid = 'a'.repeat(40);
-const id = `spore/packages/math/v1.2.3/${oid}`;
-const url = `https://registry.example/v1/publish/${id}`;
+const rev = 'a'.repeat(40);
+const id = `packages/math/v1.2.3/${rev}`;
+const url = `https://registry.example/v0.1/publish/${id}`;
 const ok = () => new Response(null, { status: 204 });
+const granted = () => new Response('signed-grant', { status: 200 });
 const reject = () => Response.json({ message: 'tag moved' }, { status: 422 });
 const limited = seconds => new Response(null, { status: 429, headers: { 'Retry-After': String(seconds) } });
 const allow = () => ({ success: true });
@@ -38,10 +39,10 @@ function fixture(publish, limits = {}) {
         if (body === 'offline') {
           throw new Error('runner offline');
         }
-        return body === 'proof' ? ok() : reject();
+        return body === 'jwt-token' ? granted() : reject();
       }
       assert.equal(target, `https://runner/publish/${id}`);
-      assert.equal(body, 'proof');
+      assert.equal(body, 'signed-grant');
       return publish();
     } },
   };
@@ -55,12 +56,11 @@ function fixture(publish, limits = {}) {
   return {
     storage, alarms,
     restart: () => { submission = new Submission({ storage }, env); },
-    request: async (body, ip = '192.0.2.1', target = url) => {
+    request: async (token, ip = '192.0.2.1', target = url, body) => {
       const headers = { 'CF-Connecting-IP': ip };
-      const req = new Request(target, body === undefined ? { headers } : {
-        method: 'POST', body,
-        headers: { ...headers, 'Content-Length': String(body.length), 'Content-Type': 'application/pgp-signature' },
-      });
+      if (token !== undefined) { headers.Authorization = `Bearer ${token}`; }
+      const init = token === undefined ? { headers } : { method: 'POST', headers, ...(body !== undefined && { body }) };
+      const req = new Request(target, init);
       const response = await worker.fetch(req, env, { exports: { Submission: namespace } });
       return [response.status, await response.json()];
     },
@@ -70,31 +70,32 @@ function fixture(publish, limits = {}) {
 
 await test('only an authorized, durably scheduled POST has a receipt', async () => {
   const { alarms, request, storage } = fixture(ok);
-  for (const proof of ['', 'x'.repeat(16_385), 'invalid']) {
-    assert.equal((await request(proof))[0], 422);
+  for (const token of ['', 'x'.repeat(16_385), 'has space', 'invalid']) {
+    assert.equal((await request(token))[0], 422);
   }
-  assert.deepEqual(await request('offline'), [503, { oid, status: 'unavailable' }]);
-  assert.deepEqual(await request('limited'), [503, { oid, status: 'unavailable' }]);
-  assert.deepEqual(await request(), [404, { oid, status: 'unpublished' }]);
+  assert.equal((await request('jwt-token', '192.0.2.1', url, 'unexpected-body'))[0], 422);
+  assert.deepEqual(await request('offline'), [503, { rev, status: 'unavailable' }]);
+  assert.deepEqual(await request('limited'), [503, { rev, status: 'unavailable' }]);
+  assert.deepEqual(await request(), [404, { rev, status: 'unpublished' }]);
   assert.deepEqual(alarms, []);
   storage.sync = async () => { throw new Error('storage unavailable'); };
-  await assert.rejects(request('proof'), /storage unavailable/);
+  await assert.rejects(request('jwt-token'), /storage unavailable/);
 });
 
-await test('throttling applies across tags without denying queries for an accepted request', async () => {
+await test('throttling applies across submissions without denying queries for an accepted request', async () => {
   const buckets = new Set();
   const { request, alarms } = fixture(ok, ({ key }) => {
     const success = !buckets.has(key);
     buckets.add(key);
     return { success };
   });
-  assert.equal((await request('proof'))[0], 202);
-  assert.equal((await request('proof'))[0], 503);
+  assert.equal((await request('jwt-token'))[0], 202);
+  assert.equal((await request('jwt-token'))[0], 503);
   assert.equal((await request())[0], 202);
   const [code, reply] = await request(undefined, '192.0.2.1', url.replace('math', 'other'));
   assert.equal(code, 503);
   assert.equal(reply.status, 'unavailable');
-  assert.equal((await request('proof', '192.0.2.2'))[0], 202);
+  assert.equal((await request('jwt-token', '192.0.2.2'))[0], 202);
   assert.equal(alarms.length, 1);
 });
 
@@ -112,15 +113,15 @@ await test('per-IP POST throttling blocks before spending aggregate capacity or 
       return { success: true };
     },
   });
-  assert.equal((await request('proof', '192.0.2.1'))[0], 202);
-  // A throttled invalid proof must return 503 before touching aggregate capacity or runner (which would return 422).
+  assert.equal((await request('jwt-token', '192.0.2.1'))[0], 202);
+  // A throttled invalid token must return 503 before touching aggregate capacity or runner (which would return 422).
   const [code, reply] = await request('invalid', '192.0.2.1');
   assert.equal(code, 503);
   assert.equal(reply.status, 'unavailable');
   assert.deepEqual(globalCalls, ['global:POST']);
   // GET polling from the same IP and POSTs from another IP still succeed.
   assert.equal((await request(undefined, '192.0.2.1'))[0], 202);
-  assert.equal((await request('proof', '192.0.2.2'))[0], 202);
+  assert.equal((await request('jwt-token', '192.0.2.2'))[0], 202);
   assert.equal(alarms.length, 1);
 });
 
@@ -146,23 +147,23 @@ await test('aggregate burst and sustained limits throttle across IPs without mix
   assert.equal((await request(undefined, '192.0.2.3'))[0], 503);
   assert.equal(sustainedCounts.get('global:GET'), 2);
   // Exhausting GET aggregate budget does not deny POST.
-  assert.equal((await request('proof', '192.0.2.4'))[0], 202);
+  assert.equal((await request('jwt-token', '192.0.2.4'))[0], 202);
 });
 
 await test('lost response and duplicate submission resume one job; retries stop at completion', async () => {
   let attempts = 0;
   const { alarms, request, alarm } = fixture(() => ++attempts === 1 ? new Response(null, { status: 503 }) : ok());
-  await request('proof');
-  const accepted = [202, { oid, status: 'accepted' }];
+  await request('jwt-token');
+  const accepted = [202, { rev, status: 'accepted' }];
   assert.deepEqual(await request(), accepted);
-  assert.deepEqual(await request('proof'), accepted);
+  assert.deepEqual(await request('jwt-token'), accepted);
   assert.equal(alarms.length, 1);
   await assert.rejects(alarm());
   assert.deepEqual(await request(), accepted);
   await alarm(1);
   await alarm(2);
   assert.equal(attempts, 2);
-  assert.deepEqual(await request('proof'), [200, { oid, status: 'indexed' }]);
+  assert.deepEqual(await request('jwt-token'), [200, { rev, status: 'indexed' }]);
   assert.equal(alarms.length, 1);
 });
 
@@ -171,17 +172,17 @@ await test('a deferred publication survives restart, replay and an early alarm',
   t.mock.method(Date, 'now', () => now);
   let attempts = 0;
   const { request, alarm, alarms, restart } = fixture(() => ++attempts === 1 ? limited(3600) : ok());
-  const accepted = [202, { oid, status: 'accepted' }];
-  assert.deepEqual(await request('proof'), accepted);
+  const accepted = [202, { rev, status: 'accepted' }];
+  assert.deepEqual(await request('jwt-token'), accepted);
   await alarm();
   const due = now + 3_600_000;
   assert.equal(alarms.at(-1), due);
   restart();
   now = due - 1;
-  assert.deepEqual(await request('proof'), accepted);
+  assert.deepEqual(await request('jwt-token'), accepted);
   assert.equal(alarms.length, 2);
   alarms.length = 0;
-  assert.deepEqual(await request('proof'), accepted);
+  assert.deepEqual(await request('jwt-token'), accepted);
   assert.deepEqual(alarms, [due]);
   alarms.length = 0;
   await alarm();
@@ -192,26 +193,26 @@ await test('a deferred publication survives restart, replay and an early alarm',
   await alarm();
   await alarm();
   assert.equal(attempts, 2);
-  assert.deepEqual(await request(), [200, { oid, status: 'indexed' }]);
+  assert.deepEqual(await request(), [200, { rev, status: 'indexed' }]);
 });
 
 await test('new alarms cannot reset the retry count or extend the two-hour deadline', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const failed = [503, { oid, status: 'failed' }];
+  const failed = [503, { rev, status: 'failed' }];
   const job = fixture(() => limited(3601));
-  await job.request('proof');
+  await job.request('jwt-token');
   await job.alarm();
   now = job.alarms.at(-1);
   job.restart();
-  await job.request('proof');
+  await job.request('jwt-token');
   await job.alarm();
   assert.deepEqual(await job.request(), failed);
   assert.equal(job.alarms.length, 2);
 
   let limitedNow = false;
   const mixed = fixture(() => limitedNow ? limited(300) : new Response(null, { status: 503 }));
-  await mixed.request('proof');
+  await mixed.request('jwt-token');
   await assert.rejects(mixed.alarm());
   await assert.rejects(mixed.alarm(1));
   limitedNow = true;
@@ -228,33 +229,33 @@ await test('only a bounded private rate-limit response defers work', async t => 
   t.mock.method(Date, 'now', () => now);
   for (const hint of ['-1', '1e3', '0', 'NaN', 'Infinity', '1, 2']) {
     const { request, alarm, alarms } = fixture(() => limited(hint));
-    await request('proof');
+    await request('jwt-token');
     await assert.rejects(alarm());
     assert.equal(alarms.length, 1);
   }
   let attempts = 0;
   const { request, alarm, alarms } = fixture(() => { attempts++; return limited(1); });
-  await request('proof');
+  await request('jwt-token');
   await alarm();
   assert.equal(alarms.at(-1), now + 60_000);
   now += 7_200_000;
   await alarm();
-  assert.deepEqual(await request(), [503, { oid, status: 'failed' }]);
+  assert.deepEqual(await request(), [503, { rev, status: 'failed' }]);
   assert.equal(attempts, 1);
 });
 
 await test('a retry repairs a missing wake-up without rescheduling a running job', async () => {
   const { request, alarm, alarms } = fixture(async () => {
     alarms.length = 0;
-    assert.equal((await request('proof'))[0], 202);
+    assert.equal((await request('jwt-token'))[0], 202);
     assert.equal(alarms.length, 0);
     return ok();
   });
-  await request('proof');
+  await request('jwt-token');
   alarms.length = 0;
-  assert.deepEqual(await request(), [503, { oid, status: 'failed' }]);
+  assert.deepEqual(await request(), [503, { rev, status: 'failed' }]);
   assert.equal(alarms.length, 0);
-  assert.equal((await request('proof'))[0], 202);
+  assert.equal((await request('jwt-token'))[0], 202);
   assert.equal(alarms.length, 1);
   await alarm();
   assert.equal((await request())[0], 200);
@@ -263,20 +264,20 @@ await test('a retry repairs a missing wake-up without rescheduling a running job
 await test('an explicit retry can resume after outage, but not undo a rejection', async () => {
   let online = false;
   const { request, alarms, alarm } = fixture(() => online ? reject() : new Response(null, { status: 503 }));
-  await request('proof');
+  await request('jwt-token');
   await alarm(3);
-  assert.deepEqual(await request(), [503, { oid, status: 'failed' }]);
+  assert.deepEqual(await request(), [503, { rev, status: 'failed' }]);
   online = true;
-  assert.equal((await request('proof'))[0], 202);
+  assert.equal((await request('jwt-token'))[0], 202);
   await alarm();
-  const rejected = [422, { oid, status: 'rejected', message: 'tag moved' }];
+  const rejected = [422, { rev, status: 'rejected', message: 'tag moved' }];
   assert.deepEqual(await request(), rejected);
-  assert.deepEqual(await request('proof'), rejected);
+  assert.deepEqual(await request('jwt-token'), rejected);
   assert.equal(alarms.length, 2);
 });
 
 await test('GET and HEAD share an archive budget and forward no caller credentials or receipt traffic', async () => {
-  const path = '/v2/archives/' + 'f'.repeat(64) + '/basic-cli-0.0.1-alpha.3-platform.tar.gz';
+  const path = '/v0.2/archives/' + 'f'.repeat(64) + '/basic-cli-0.0.1-alpha.3-platform.tar.gz';
   const budgets = [];
   const calls = [];
   const env = {
@@ -287,6 +288,12 @@ await test('GET and HEAD share an archive budget and forward no caller credentia
   const request = (method, suffix = '') => worker.fetch(new Request('https://registry.example' + path + suffix, {
     method, headers: { Authorization: 'sensitive', 'CF-Connecting-IP': '192.0.2.1' },
   }), env);
+  assert.equal((await worker.fetch(new Request(`https://registry.example/v1/publish/${id}`, {
+    method: 'POST', headers: { 'CF-Connecting-IP': '192.0.2.1' },
+  }), env)).status, 404);
+  assert.equal((await worker.fetch(new Request('https://registry.example' + path.replace('/v0.2/', '/v2/'), {
+    headers: { 'CF-Connecting-IP': '192.0.2.1' },
+  }), env)).status, 404);
   assert.equal((await request('POST')).status, 405);
   assert.equal((await request('GET', '?url=elsewhere')).status, 404);
   assert.equal((await request('GET')).status, 200);

@@ -1,0 +1,124 @@
+name: CD - Registry Policy & Workers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_workers:
+        description: Force deploy both Cloudflare Workers before syncing index
+        type: boolean
+        default: false
+      action:
+        description: Checkpoint action to apply
+        type: choice
+        default: sync
+        options:
+          - sync
+          - pause
+          - resume
+          - advance
+          - rollback-pause
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-and-sync:
+    name: Deploy Workers (if changed) & sync index checkpoint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: index-checkpoint
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '12.26.0'
+      - run: pnpm --dir private install --frozen-lockfile --ignore-scripts
+
+      - name: Detect Worker runtime changes
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          FORCE_DEPLOY: ${{ inputs.deploy_workers }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "deploy=$FORCE_DEPLOY" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BEFORE" HEAD -- \
+            worker.mjs cloudflare.config.ts vite.config.ts package.json pnpm-lock.yaml \
+            private/ ':!private/*.test.mjs' ':!private/cloudflare.integration.mjs' ':!private/fixture.mjs' ':!private/fixtures/**')
+          if [ -n "$changed" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify Cloudflare credentials when Worker deploy is required
+        if: steps.detect.outputs.deploy == 'true'
+        env:
+          CF_TOKEN_SET: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          CF_ACCOUNT_SET: ${{ vars.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$CF_TOKEN_SET" != "true" ] || [ "$CF_ACCOUNT_SET" != "true" ]; then
+            echo "::error::Worker files changed, but CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not configured in the production environment. Refusing to auto-resume index before deploying Workers."
+            exit 1
+          fi
+
+      - name: Deploy private runner then public Worker
+        if: steps.detect.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run check
+          pnpm exec vp build private --config ./vite.config.ts --mode publish
+          (cd private && ../node_modules/.bin/cf deploy --prebuilt --mode publish)
+          pnpm exec cf deploy
+
+      - name: Smoke check live registry edge
+        if: steps.detect.outputs.deploy == 'true'
+        run: |
+          probe="https://registry.spore-lang.dev/v0.1/publish/packages/smoke-check/v0.0.0/0000000000000000000000000000000000000000"
+          code=$(curl -sS -o /tmp/probe.json -w '%{http_code}' "$probe")
+          echo "GET probe HTTP $code: $(cat /tmp/probe.json)"
+          test "$code" = "404"
+          grep -q '"status":"unpublished"' /tmp/probe.json
+
+      - name: Mint checkpoint GitHub App token
+        id: app-token
+        if: vars.INDEX_CHECKPOINT_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.INDEX_CHECKPOINT_CLIENT_ID }}
+          private-key: ${{ secrets.INDEX_CHECKPOINT_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Sync protected index checkpoint
+        if: steps.app-token.outputs.token != ''
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          cmd="sync"
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$ACTION" ]; then
+            cmd="$ACTION"
+          fi
+          node policy.mjs "$cmd" --idempotent --retry 3

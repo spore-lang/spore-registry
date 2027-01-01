@@ -42,12 +42,12 @@ await test('Volvox archives contain one projected manifest each and only the too
   const pin = await describeTargets(fixture(files), rule, 'volvox', '1.0.0', catalog, archives);
   assert.equal(archives.size, 2);
   assert.equal(pin.targets.library['archive-sha256'], '9eced3c59085011c32708936ee4ea8a8cb116483356816e45d038e024511ad80');
-  assert.equal(pin.targets.tool['archive-sha256'], 'a72a3f1acd02b012fcfd30d26228b4f08f0c55434d492bd3114bb97422cc6146');
+  assert.equal(pin.targets.tool['archive-sha256'], '0ffd6a98625293fd9a8631bf835143f26d0d59828d0089852f257ffafa1c0281');
   const original = toml(encode(manifest));
   for (const kind of ['library', 'tool']) {
     const target = pin.targets[kind];
     const stem = `volvox-1.0.0-${kind}`;
-    const data = archives.get(`v2/archives/${target['archive-sha256']}/${stem}.tar.gz`);
+    const data = archives.get(`v0.2/archives/${target['archive-sha256']}/${stem}.tar.gz`);
     assert.equal(createHash('sha256').update(data).digest('hex'), target['archive-sha256']);
     assert.equal(BigInt(data.length), target['archive-size']);
     const entries = await unpackTar(gunzipSync(data));
@@ -89,9 +89,9 @@ await test('archive metadata is mandatory in the index and cannot be supplied by
 
 await test('one package release, independently recoverable library and tool digests', async () => {
   const pin = await describe(files);
-  assert.equal(pin.targets.library.sha256, '123b06e16dcc4995c4ff71808c5de3a3caf099c6de7ae7fc114d54ef761e4bee');
-  assert.equal(pin.targets.tool.sha256, 'f2be523a7f3a9b40eb21bf61e3a8902c697ca4fc5a30d1f64e68dd72e8a31923');
-  assert.equal(pin.sha256, 'f0f857acc23ac62e708dcff9ba27d1ee34dec6ab47031a4cbdfb641a79d4b407');
+  assert.equal(pin.targets.library.sha256, '6cbdabdc2c51ada08bb4d30dfb4361e3d92f23bc252142a3eb2887808f622d32');
+  assert.equal(pin.targets.tool.sha256, '179fbf31c51afe7dd03997c3d494497f90eefaaf04531264b16552b03f013b93');
+  assert.equal(pin.sha256, '3136f5bde3f613744d31bebe99c695725dc7da4eeb83a7ccba60ea259d605f6c');
   const path = releasePath('packages/volvox', pin);
   assert.equal(path, 'releases/volvox/1.0.0.toml');
   const decoded = parseRecord(path, encode(render(pin)));
@@ -124,6 +124,7 @@ await test('one package release, independently recoverable library and tool dige
   assert.throws(() => parseRecord('packages/volvox/1.0.0.toml', encode(render(pin))));
   assert.throws(() => releasePath('tools/volvox', pin));
   assert.throws(() => parseRecord(path, encode(render({ ...pin, targets: { extra: {} } }))));
+  assert.throws(() => parseRecord(path, encode(render({ ...pin, format: 2n }))));
 });
 
 await test('a same-package library is pinned by version and bytes, never resolved from the registry', async () => {
@@ -223,7 +224,7 @@ await test('a tool may select its own platform with a separate digest under the 
     'spore.lock': 'ignored',
   }), { ...rule, targets: ['platform'] }, 'volvox', '1.0.0', {}, archives);
   assert.equal(platformOnly.targets.platform.sha256, sha256);
-  const platformKey = `v2/archives/${platformOnly.targets.platform['archive-sha256']}/volvox-1.0.0-platform.tar.gz`;
+  const platformKey = `v0.2/archives/${platformOnly.targets.platform['archive-sha256']}/volvox-1.0.0-platform.tar.gz`;
   const entries = await unpackTar(gunzipSync(archives.get(platformKey)));
   assert.deepEqual(entries.map(e => e.header.name), ['host/bridge.sp', 'host/cli.sp', 'host/native.sp', 'spore.toml']
     .map(path => 'volvox-1.0.0-platform/' + path));
@@ -248,5 +249,18 @@ await test('a standalone tool locks only its platform and rejects a stale own-li
   assert.deepEqual(Object.keys(pin.targets), ['tool']);
   await assert.rejects(describe({ ...app, 'spore.lock': files['spore.lock'].replace('[roots.library.packages]', '') }),
     /unused target pin/);
-  await assert.rejects(describe({ ...app, 'spore.lock': 'format = 2' }), /invalid tool lock/);
+  await assert.rejects(describe({ ...app, 'spore.lock': 'format = "0.2"' }), /invalid tool lock/);
+  await assert.rejects(describe({ ...app, 'spore.lock': app['spore.lock'].replace('format = "0.2"', 'format = 2') }),
+    /invalid tool lock/);
+});
+
+await test('describeTargets enforces the combined per-release archive size limit across targets', async () => {
+  const archives = new Map();
+  await describeTargets(fixture(files), rule, 'volvox', '1.0.0', catalog, archives);
+  const combined = [...archives.values()].reduce((sum, bytes) => sum + BigInt(bytes.length), 0n);
+  await describeTargets(fixture(files), rule, 'volvox', '1.0.0', catalog, undefined, { maxArchiveBytes: combined });
+  await assert.rejects(
+    describeTargets(fixture(files), rule, 'volvox', '1.0.0', catalog, undefined, { maxArchiveBytes: combined - 1n }),
+    /exceed .* bytes limit/,
+  );
 });

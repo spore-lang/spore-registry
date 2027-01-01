@@ -39,7 +39,7 @@ await test('private, paused without credentials by default, no previews', () => 
   assert.throws(() => config({ isPreview: true, mode: 'publish' }), /no previews/);
 });
 
-await test('invalid proof crosses the real service binding without creating a receipt', async t => {
+await test('invalid token crosses the real service binding without creating a receipt', async t => {
   const server = createTestServer({
     remoteBindings: false,
     workers: [
@@ -49,10 +49,10 @@ await test('invalid proof crosses the real service binding without creating a re
   });
   t.after(() => server.close());
   await server.listen();
-  const oid = 'a'.repeat(40);
-  const path = `/v1/publish/spore/packages/math/v1.0.0/${oid}`;
+  const rev = 'a'.repeat(40);
+  const path = `/v0.1/publish/packages/math/v1.0.0/${rev}`;
   const response = await server.fetch(path, {
-    method: 'POST', body: 'not a signature', headers: { 'Content-Type': 'application/pgp-signature' },
+    method: 'POST', headers: { Authorization: 'Bearer not-a-jwt' },
   });
   assert.equal(response.status, 422);
   assert.equal((await response.json()).status, 'rejected');

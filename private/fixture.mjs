@@ -47,6 +47,10 @@ export function github(t) {
       assert.ok(!auth && pages.has(url));
       return new Response(pages.get(url));
     }
+    if (origin === 'https://token.actions.githubusercontent.com') {
+      assert.ok(!auth && pages.has(url));
+      return Response.json(pages.get(url), { headers: { 'Cache-Control': 'max-age=300' } });
+    }
     assert.equal(origin, 'https://api.github.com');
     if (pathname === '/app/installations/197946702/access_tokens') {
       const [header, claims, signature] = auth.slice(7).split('.');
