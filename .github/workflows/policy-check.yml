@@ -1,4 +1,4 @@
-name: Policy - PR
+name: Policy - Check
 
 on:
   pull_request:
@@ -7,12 +7,10 @@ on:
     branches: [main]
     types: [checks_requested]
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 concurrency:
-  group: policy-pr-${{ github.event.pull_request.number || github.ref }}
+  group: policy-check-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +19,9 @@ jobs:
     name: PR title
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +39,9 @@ jobs:
     name: PR body
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,3 +53,15 @@ jobs:
         with:
           body: ${{ github.event.pull_request.body }}
           template: .github/pull_request_template.md
+
+  required:
+    name: All Required Checks Passed (Policy)
+    needs: [title, body]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}
+          allowed-skips: ${{ github.event_name == 'merge_group' && 'title,body' || '' }}
