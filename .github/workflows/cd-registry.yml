@@ -1,6 +1,8 @@
 name: CD - Registry Policy & Workers
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -24,8 +26,34 @@ permissions:
   contents: read
 
 jobs:
+  pr-build:
+    name: Build and check Workers (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: cd-registry-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: '12.26.0'
+      - name: Install dependencies, check, and build private Worker
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --dir private install --frozen-lockfile --ignore-scripts
+          pnpm run check
+          pnpm exec vp build private --config ./vite.config.ts --mode publish
+
   deploy-and-sync:
     name: Deploy Workers (if changed) & sync index checkpoint
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
