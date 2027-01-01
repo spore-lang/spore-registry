@@ -107,13 +107,15 @@ owner-id = 456
 targets = ["library", "tool"]
 
 [publish]
-keys = ["0123456789ABCDEF0123456789ABCDEF01234567"]
+workflow = "release.yml"
 ```
 
 `targets` authorizes a set of roles. A release may use a subset. Adding a
-role outside the set requires review. Sign `spore/packages/volvox/v1.0.0`
-and submit the [existing signed request](PUBLISHING.md#what-is-signed).
-The tag binds the source commit, registration digest and aggregate digest.
+role outside the set requires review. Push the release tag `v1.0.0` from
+the registered repository to trigger `release.yml`, which requests a GitHub
+OIDC JWT and submits `POST /v0.1/publish/packages/volvox/v1.0.0/<rev>`
+(see [request a release](PUBLISHING.md#request-a-release)). The OIDC claims
+and release tag bind the source commit, registration and aggregate digest.
 
 The writer verifies all targets before appending a single immutable
 `releases/volvox/1.0.0.toml`. The record contains `format = "0.2"`, `version`,
@@ -197,7 +199,8 @@ spaces or a trailing newline, with JSON.stringify string escaping. The values
 are objects, strings and arrays of strings. For example, the library descriptor
 is `{"exposes":["volvox"],"path":"src"}`.
 
-The publisher signs the aggregate digest. The registry [builds archives](private/archive.mjs)
+The publisher verifies and pushes the source commit via GitHub Actions OIDC.
+The registry [builds archives](private/archive.mjs)
 from those same verified projections and binds their exact bytes in the
 protected index. Auditing a release rebuilds every archive at the pinned Git
 commit and compares both kinds of digest and the compressed sizes.
@@ -206,9 +209,9 @@ Archive members are sorted by ASCII path and have mode 0644, zero UID/GID
 and epoch timestamps. The pinned TOML and tar encoders serialize the
 projection and the pinned gzip encoder uses level 9 with zero timestamp.
 Changing an encoder must preserve published bytes. Publishers and consumers
-do not need a matching compressor to sign or verify logical contents.
+do not need a matching compressor to compute or verify logical contents.
 
 Run `node --test private/targets.test.mjs private/index.test.mjs` after
 [installing the verifier](README.md#publish-a-release). The tests pin source and archive
 digests for the example, exercise a disconnected library consumer and rehearse
-signed publication in disposable Git repositories.
+trusted publication in disposable Git repositories.
