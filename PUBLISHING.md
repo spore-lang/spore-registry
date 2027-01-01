@@ -204,11 +204,11 @@ to the private runner. Downloads share a rate-limit key separate from
 submission and polling. They require no GitHub access and continue during
 publication pauses.
 
-For a signed v0.2 release the runner constructs one archive per target from
+For a v0.2 release the runner constructs one archive per target from
 verified source blobs. The combined compressed size of all archives in one
 release must stay within `max-archive-bytes` in [limits.toml](limits.toml)
-(default `1048576` bytes / 1 MiB). After validating the signature, source digest
-and lock, it conditionally creates each object at its download path (without the
+(default `1048576` bytes / 1 MiB). After validating the OIDC claims, tag,
+source digest and lock, it conditionally creates each object at its download path (without the
 leading slash). It checks the stored SHA-256 and byte count before requesting
 an index write. A retry can reuse identical objects. Storage failures are
 retryable and conflicting objects are never overwritten.
