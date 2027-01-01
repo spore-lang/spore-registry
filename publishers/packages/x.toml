@@ -1,0 +1,7 @@
+repository = "spore-lang/x"
+repository-id = 1519142863
+owner-id = 272224556
+type = "package"
+
+[publish]
+workflow = "cd-release.yml"
