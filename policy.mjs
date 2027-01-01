@@ -80,6 +80,7 @@ export async function planCheckpoint(repo, action, {
     input: {
       branch: { repositoryNameWithOwner: repository, branchName: branch },
       expectedHeadOid: state.index,
+      fileChanges: {},
       message,
     },
   });
@@ -147,8 +148,12 @@ export async function applyCheckpoint(plan, token, graphql = api) {
   if (plan.noop) { return null; }
   check(typeof token === 'string' && token.length > 0, 'missing GitHub token');
   const result = await graphql('/graphql', { token, body: { query: mutation, variables: { input: plan.input } } });
+  if (Array.isArray(result.errors) && result.errors.length > 0) {
+    const messages = result.errors.map(error => error?.message).filter(Boolean).join('; ');
+    throw new Error(messages ? `GraphQL checkpoint failed: ${messages}` : 'Registry snapshot unavailable');
+  }
   const commit = result.data?.createCommitOnBranch?.commit;
-  available(!result.errors && typeof commit?.oid === 'string' && oid.test(commit.oid) &&
+  available(typeof commit?.oid === 'string' && oid.test(commit.oid) &&
     commit.tree?.oid === plan.state.tree && commit.parents?.nodes?.length === 1 &&
     commit.parents.nodes[0].oid === plan.input.expectedHeadOid);
   return commit.oid;

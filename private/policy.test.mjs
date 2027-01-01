@@ -154,7 +154,7 @@ await test('policy checkpoint planner enforces pause, resume, advance, and CAS t
   const advPlan = await planCheckpoint(repo, 'advance');
   assert.equal(advPlan.input.expectedHeadOid, i1);
   assert.deepEqual(advPlan.input.message, { headline: 'Advance policy', body: `Policy: ${m2}` });
-  assert.equal(advPlan.input.fileChanges, undefined);
+  assert.deepEqual(advPlan.input.fileChanges, {});
 
   // applyCheckpoint verifies parent and unchanged tree OID.
   const newOid = 'a'.repeat(40);
@@ -167,6 +167,10 @@ await test('policy checkpoint planner enforces pause, resume, advance, and CAS t
       data: { createCommitOnBranch: { commit: { oid: newOid, tree: { oid: 'b'.repeat(40) }, parents: { nodes: [{ oid: i1 }] } } } },
     })),
     /Registry snapshot unavailable/,
+  );
+  await assert.rejects(
+    applyCheckpoint(advPlan, 'tok', async () => ({ errors: [{ message: 'expectedHeadOid mismatch' }] })),
+    /GraphQL checkpoint failed: expectedHeadOid mismatch/,
   );
 
   // Non-additive main commit recommends pause and rejects advance.
